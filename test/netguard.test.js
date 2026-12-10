@@ -1,0 +1,35 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const N = require('../src/main/netguard.js');
+
+test('only local files and this Mac are allowed', () => {
+  for (const u of ['file:///Users/p/app/index.html', 'data:image/png;base64,AA', 'blob:file:///x', 'devtools://devtools/x', 'http://127.0.0.1:4890/a/1', 'ws://localhost:4890/x', 'http://[::1]:80/'])
+    assert.ok(N.isAllowedUrl(u), u);
+  for (const u of ['https://fonts.googleapis.com/css', 'https://api.github.com', 'http://127.0.0.1.evil.com/', 'http://localhost.evil.com', 'wss://example.com', 'ftp://127.0.0.1/', 'chrome://settings', 'javascript:alert(1)', 'not a url'])
+    assert.ok(!N.isAllowedUrl(u), u);
+});
+
+test('links you click may only open http, https and mail', () => {
+  assert.ok(N.isSafeExternal('https://github.com'));
+  assert.ok(!N.isSafeExternal('file:///etc/passwd'));
+  assert.ok(!N.isSafeExternal('javascript:alert(1)'));
+  assert.ok(!N.isSafeExternal('smb://server/share'));
+});
+
+test('install cancels outside requests and denies permissions', () => {
+  let handler = null;
+  let perm = null;
+  const fake = {
+    webRequest: { onBeforeRequest: (fn) => (handler = fn) },
+    setPermissionRequestHandler: (fn) => (perm = fn),
+    setPermissionCheckHandler: () => {},
+    setSpellCheckerEnabled: () => {},
+  };
+  const blocked = [];
+  N.install(fake, (u) => blocked.push(u));
+  handler({ url: 'https://example.com/' }, (r) => assert.deepStrictEqual(r, { cancel: true }));
+  handler({ url: 'file:///x' }, (r) => assert.deepStrictEqual(r, {}));
+  assert.deepStrictEqual(blocked, ['https://example.com/']);
+  perm(null, 'media', (ok) => assert.strictEqual(ok, false));
+});
