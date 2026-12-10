@@ -27,7 +27,8 @@ and the session's network guard refuses anything else.
 Each page is a separate view (`src/main/oaview.js`) in its own session (`persist:orchard-artifacts`): sandboxed,
 no Node, no preload, so it has no way into Orchard or your files. The same network guard is on that session. A
 page may not navigate off this Mac; a link to the web opens in your browser only from its right-click menu or a
-click. Permissions: clipboard write (its Copy buttons) and full screen; everything else is denied. Exports are
+click. "Open in Browser" asks first: in the browser a page is not kept to this Mac (it can reach the sites
+its artifact lists). Pages Copilot opens show in Orchard, not the browser (Settings, on by default). Permissions: clipboard write (its Copy buttons) and full screen; everything else is denied. Exports are
 saved to Downloads.
 
 ### Open Artifacts (the local server for those pages)
@@ -38,7 +39,12 @@ Installed by `scripts/setup.mjs` as a fixed version in `~/.orchard/open-artifact
 - turns automatic runtime updates off (`OPEN_ARTIFACTS_RUNTIME_UPDATE=off`, plus `runtime policy bundled`);
 - turns sharing to the web off (`config set share.enabled false`);
 - loads `src/oa/oa-guard.mjs` into the daemon with `node --import`: every socket connection and name lookup to a
-  host other than this Mac is refused and logged to `~/.orchard/logs/blocked.log`. Its own Node helpers get the
+  host other than this Mac is refused and logged to `~/.orchard/logs/blocked.log`.
+- the same guard keeps its servers on this Mac: a server on another address is refused (logged as `blocked
+  listen`), and a server opened without an address is put on 127.0.0.1 instead of every network interface. So the
+  Share panel's LAN sharing does not work unless you allow it in Orchard's Settings ("Allow sharing artifacts on my
+  local network", off by default; it writes `~/.orchard/allow-lan` and restarts Open Artifacts). Shared on the LAN,
+  an artifact is plain HTTP to anyone on that network with its link. Its own Node helpers get the
   guard too. Other programs it starts (that is `copilot -p` for the pages' "Ask Copilot") do not: they are
   Copilot.
 

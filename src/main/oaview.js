@@ -2,7 +2,7 @@
 // Artifact pages inside Orchard. Each preview pane gets its own WebContentsView laid over the
 // pane's body. The pages load only from Open Artifacts on this Mac (127.0.0.1 and *.localhost),
 // in a session of their own that the network guard watches. They have no access to Orchard.
-const { WebContentsView, session, Menu, shell, clipboard, webFrameMain } = require('electron');
+const { WebContentsView, session, Menu, shell, clipboard, webFrameMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -197,13 +197,28 @@ class ArtifactViews {
       { label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() },
       { label: 'Reload', accelerator: 'Alt+CmdOrCtrl+R', click: () => wc.reload() },
       { label: 'Artifact Library', accelerator: 'Alt+CmdOrCtrl+A', click: () => this.onEvent({ type: 'cmd', paneId: id, name: 'library' }) },
-      { label: 'Open in Browser', click: () => { const u = wc.getURL(); if (netguard.isAllowedUrl(u) && /^https?:/.test(u)) shell.openExternal(u); } },
+      { label: 'Open in Browser…', click: () => this.openInBrowser(wc.getURL()) },
       { type: 'separator' },
       { label: 'Zoom Pane', accelerator: 'Shift+CmdOrCtrl+Enter', click: () => this.onEvent({ type: 'cmd', paneId: id, name: 'zoomPane' }) },
       { label: 'Collapse to the Side', accelerator: 'Alt+CmdOrCtrl+P', click: () => this.onEvent({ type: 'cmd', paneId: id, name: 'togglePreview' }) },
       { label: 'Close Preview', accelerator: 'CmdOrCtrl+W', click: () => this.onEvent({ type: 'cmd', paneId: id, name: 'closePane' }) },
     );
     Menu.buildFromTemplate(items).popup({ window: this.win });
+  }
+
+  /** Open the page in the person's browser, after saying what changes: outside Orchard the page is not
+   *  kept to this Mac (it can reach the sites its artifact lists). */
+  async openInBrowser(u) {
+    if (!netguard.isAllowedUrl(u) || !/^https?:/.test(u)) return;
+    const r = await dialog.showMessageBox(this.win, {
+      type: 'warning',
+      buttons: ['Open in Browser', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      message: 'Open this page outside Orchard?',
+      detail: 'In Orchard, artifact pages can reach this Mac only. In your browser, a page can also reach the websites its artifact lists, so what it shows could be sent there. Open it in the browser only if you trust what made it.',
+    });
+    if (r.response === 0) shell.openExternal(u);
   }
 
   download(item) {

@@ -79,3 +79,10 @@ test('settings: the Copilot command is one line and never empty', () => {
   assert.strictEqual(cleanSettings({ copilotCommand: '' }).copilotCommand, 'copilot');
   assert.strictEqual(cleanSettings({ copilotCommand: 'copilot\nrm -rf ~' }).copilotCommand, 'copilot');
 });
+
+test('settings: pages open in Orchard by default, LAN sharing is off by default', () => {
+  const { cleanSettings } = require('../src/main/store.js');
+  assert.strictEqual(cleanSettings({}).openPagesInOrchard, true);
+  assert.strictEqual(cleanSettings({}).allowLanSharing, false);
+  assert.strictEqual(cleanSettings({ allowLanSharing: 'yes' }).allowLanSharing, false);
+});

@@ -37,6 +37,8 @@ const DEFAULT_SETTINGS = {
   scrollback: 10000,
   autoOpenArtifacts: true,
   collapseForArtifacts: true,
+  openPagesInOrchard: true,
+  allowLanSharing: false,
   nudgeOnComments: true,
   connectLimit: 5,
   newTabCommand: '',
@@ -55,7 +57,7 @@ function cleanSettings(s) {
   if (typeof s.copilotCommand === 'string' && s.copilotCommand.trim() && s.copilotCommand.length <= 500 && !/[\r\n]/.test(s.copilotCommand)) out.copilotCommand = s.copilotCommand.trim();
   if (s.newTabFolder === 'current' || s.newTabFolder === 'home') out.newTabFolder = s.newTabFolder;
   if (Number.isFinite(s.connectLimit)) out.connectLimit = Math.min(20, Math.max(1, Math.round(s.connectLimit)));
-  for (const k of ['restoreTabs', 'resumeCopilot', 'dimInactivePanes', 'notifyWhenNeeded', 'optionIsMeta', 'autoOpenArtifacts', 'collapseForArtifacts', 'nudgeOnComments']) {
+  for (const k of ['restoreTabs', 'resumeCopilot', 'dimInactivePanes', 'notifyWhenNeeded', 'optionIsMeta', 'autoOpenArtifacts', 'collapseForArtifacts', 'openPagesInOrchard', 'allowLanSharing', 'nudgeOnComments']) {
     if (typeof s[k] === 'boolean') out[k] = s[k];
   }
   return out;

@@ -743,16 +743,6 @@ function showSettings() {
     const limit = h('select', { 'aria-label': 'Reply limit' }, [1, 2, 3, 5, 8, 10, 20].map((n) => h('option', { value: String(n), text: `${n} repl${n === 1 ? 'y' : 'ies'}` })));
     limit.value = String(s.connectLimit);
     limit.addEventListener('change', () => api.settings.set('connectLimit', Number(limit.value)));
-    const hereBox = h('input', { type: 'checkbox', 'aria-label': 'Show pages Copilot opens in Orchard' });
-    const hereNote = h('small', { class: 'sub' });
-    const openHere = h('label', { class: 'row' }, hereBox, h('span', {}, 'Show pages Copilot opens in Orchard, not in the browser', h('br'), hereNote));
-    hereBox.disabled = true;
-    api.artifacts.openInOrchard().then((r) => { hereBox.disabled = !r.ok; hereBox.checked = !!r.on; hereNote.textContent = r.ok ? '' : r.error; });
-    hereBox.addEventListener('change', async () => {
-      const r = await api.artifacts.openInOrchard(hereBox.checked);
-      if (r.ok) { hereBox.checked = r.on; toast(r.on ? 'Copilot’s pages open in Orchard' : 'Copilot’s pages open in the browser', '', [], 'ok'); }
-      else { hereBox.checked = !hereBox.checked; toast('Could not change it', r.error, [], 'warn'); }
-    });
     const oaLine = h('div', { class: 'sub' });
     const memLine = h('div', { class: 'sub' });
     api.artifacts.status().then((st) => {
@@ -801,7 +791,9 @@ function showSettings() {
       check('autoOpenArtifacts', 'Open an artifact beside the Copilot that is making it'),
       check('collapseForArtifacts', 'When an artifact opens, collapse the tab’s other panes (they come back when it closes)'),
       check('nudgeOnComments', 'When I comment on an artifact, put a note at Copilot’s prompt'),
-      openHere,
+      check('openPagesInOrchard', 'Show pages Copilot opens in Orchard, not in the browser'),
+      check('allowLanSharing', 'Allow sharing artifacts on my local network (Share › LAN)'),
+      h('div', { class: 'sub', text: 'Off: artifacts stay on this Mac. On: an artifact you share in its Share panel is served over plain HTTP to anyone on the same network who has the link. Leave it off on office or public Wi-Fi.' }),
       h('label', {}, 'Connected sessions stop after', limit),
       oaLine, memLine,
       h('div', { class: 'buttons' }, h('button', { class: 'primary', text: 'Done', onclick: closeSheet })));

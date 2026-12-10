@@ -182,8 +182,11 @@ function buildMenu() {
 }
 
 function setSetting(key, value) {
+  const before = settings;
   settings = cleanSettings({ ...settings, [key]: value });
   store.write('settings.json', settings);
+  if (before.allowLanSharing !== settings.allowLanSharing) applyLanSharing(true);
+  if (before.openPagesInOrchard !== settings.openPagesInOrchard) oaOpenInOrchard(settings.openPagesInOrchard).catch(() => {});
   nativeTheme.themeSource = settings.theme;
   if (views) views.setTheme(settings.theme);
   send('settings', settings);
@@ -372,6 +375,27 @@ async function oaOpenInOrchard(on) {
   }
 }
 
+/**
+ * LAN sharing: Orchard's guard in Open Artifacts refuses servers off this Mac unless ~/.orchard/allow-lan
+ * exists. Off by default; Settings turns it on. After a change Open Artifacts restarts, so the guard's
+ * answer and any open LAN share follow the setting at once.
+ */
+function applyLanSharing(restart) {
+  const flag = path.join(os.homedir(), '.orchard', 'allow-lan');
+  try {
+    if (settings.allowLanSharing) {
+      fs.mkdirSync(path.dirname(flag), { recursive: true });
+      fs.writeFileSync(flag, 'LAN sharing allowed in Orchard Settings\n', { mode: 0o600 });
+    } else fs.rmSync(flag, { force: true });
+  } catch {}
+  if (restart && oa) {
+    // The daemon serves the LAN shares: stop it (its own command) so it starts again under the new answer.
+    const launcher = require('./openartifacts.js').launcherPath();
+    if (!launcher) return;
+    require('child_process').execFile(launcher, ['daemon', 'stop'], { timeout: 20000 }, () => oa.restart());
+  }
+}
+
 /** Where Copilot CLI is, looking in the usual places (apps opened from Finder get no PATH). */
 function findCopilot() {
   const home = os.homedir();
@@ -482,6 +506,7 @@ app.whenReady().then(() => {
   store = new Store(app.getPath('userData'));
   settings = cleanSettings(store.read('settings.json', {}));
   nativeTheme.themeSource = settings.theme;
+  applyLanSharing(false);
   netguard.install(session.defaultSession, (url) => blocked.push(url));
   lockDownContents();
   clip.cleanOldPastes();
@@ -489,7 +514,13 @@ app.whenReady().then(() => {
   hooks = new copilot.HookWatcher(EVENTS_DIR);
   hooks.on('event', (e) => send('copilot:event', e));
   oa = new OpenArtifacts();
-  oa.on('state', (st) => send('oa:state', st));
+  oa.on('state', (st) => {
+    send('oa:state', st);
+    // "Show pages Copilot opens in Orchard" (on by default): applied whenever Open Artifacts is ready.
+    if (st.state === 'ready' && settings.openPagesInOrchard) {
+      oaOpenInOrchard().then((r) => { if (r.ok && !r.on) oaOpenInOrchard(true); }).catch(() => {});
+    }
+  });
   oa.on('changed', (e) => send('oa:changed', e));
   oa.on('wake', (e) => send('oa:wake', e));
   // Copilot asked to open an artifact: Orchard shows it beside that Copilot (not in a browser).

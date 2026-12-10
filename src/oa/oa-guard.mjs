@@ -1,6 +1,7 @@
 // Orchard network guard for the Open Artifacts daemon (loaded with node --import).
 // The daemon may talk to this Mac only. Any connection or name lookup for another host is
-// refused and written to ~/.orchard/logs/blocked.log. Child programs that are not this same
+// refused and written to ~/.orchard/logs/blocked.log. It serves this Mac only too: a server on
+// another address (LAN sharing) is refused unless the person allowed it in Orchard's Settings. Child programs that are not this same
 // Node (for example `copilot`, which Open Artifacts runs for page model requests) do not get
 // the guard, so Copilot keeps working as usual.
 import net from 'node:net'; // scan:allow (patched below to refuse outside hosts)
@@ -47,6 +48,43 @@ if (!globalThis.__orchardGuard) {
       return this;
     }
     return origConnect.apply(this, args);
+  };
+
+  // Listening: Open Artifacts serves this Mac only. A server on another address (LAN sharing puts one on
+  // the network address) is refused, unless the person allowed LAN sharing in Orchard's Settings, which
+  // writes ~/.orchard/allow-lan. A server with no address (Node then listens on every interface) is kept
+  // on 127.0.0.1.
+  const ALLOW_LAN = path.join(os.homedir(), '.orchard', 'allow-lan');
+  const lanAllowed = () => {
+    try {
+      return fs.existsSync(ALLOW_LAN);
+    } catch {
+      return false;
+    }
+  };
+  const loopback = (h) => {
+    const s = String(h).replace(/^\[|\]$/g, '').toLowerCase();
+    return s === 'localhost' || s === '::1' || /^127\./.test(s) || s === '::ffff:127.0.0.1';
+  };
+  const refuseListen = (server, host) => {
+    note('listen', host);
+    const e = new Error(`Orchard blocked a server on ${host}: Open Artifacts serves this Mac only. Allow LAN sharing in Orchard's Settings to share on your network.`);
+    e.code = 'EACCES';
+    process.nextTick(() => server.emit('error', e));
+    return server;
+  };
+  const origListen = net.Server.prototype.listen;
+  net.Server.prototype.listen = function (...args) {
+    if (lanAllowed()) return origListen.apply(this, args);
+    const a0 = args[0];
+    if (a0 && typeof a0 === 'object') {
+      if (a0.path || a0.fd !== undefined || a0.handle || a0._handle) return origListen.apply(this, args);
+      if (a0.host === undefined || a0.host === null || a0.host === '') return origListen.apply(this, [{ ...a0, host: '127.0.0.1' }, ...args.slice(1)]);
+      return loopback(a0.host) ? origListen.apply(this, args) : refuseListen(this, a0.host);
+    }
+    if (typeof a0 === 'string' && !/^\d+$/.test(a0)) return origListen.apply(this, args); // a unix socket path
+    if (typeof args[1] === 'string') return loopback(args[1]) ? origListen.apply(this, args) : refuseListen(this, args[1]);
+    return origListen.apply(this, [a0, '127.0.0.1', ...args.slice(1)]);
   };
 
   const wrapLookup = (orig) => function (hostname, ...rest) {

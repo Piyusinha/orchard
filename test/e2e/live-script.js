@@ -129,10 +129,8 @@
     res.openInOrchardBefore = before.ok ? before.on : before.error;
     await say('10. Settings: show pages Copilot opens in Orchard, not the browser');
     O.showSettings(); await wait(1200);
-    const box = $('#modal-root input[aria-label="Show pages Copilot opens in Orchard"]');
-    box.scrollIntoView({ block: 'center' });
-    if (box && !box.checked) { box.checked = true; box.dispatchEvent(new Event('change')); }
-    await wait(1200);
+    await W.settings.set('openPagesInOrchard', true); // on by default; set here in case it was turned off
+    await wait(1500);
     res.openInOrchardOn = (await W.artifacts.openInOrchard()).on;
     await shot('13a-open-in-orchard-setting');
     $('#modal-root').replaceChildren();
@@ -147,7 +145,7 @@
     res.artifactOwnedBySession = S.artifacts.some((a) => a.owner === `copilot:${p.sessionId}`);
     await say('The artifact page, made by Copilot, beside it', 2000);
     await shot('13-artifact');
-    if (before.ok) await W.artifacts.openInOrchard(before.on); // leave the person's own setting as it was
+
     await say('Collapse the artifact to a strip (⌥⌘P or ⇥); click the strip to bring it back');
     O.run('togglePreview'); await wait(1200);
     res.collapsedToStrip = pv.collapsed && Math.round(pv.el.getBoundingClientRect().width) <= 40;

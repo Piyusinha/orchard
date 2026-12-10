@@ -111,7 +111,10 @@ updates live. The keyboard stays in your terminal until you click the page.
 - ⌥⌘A opens the library of all of them.
 - An artifact can be any HTML page (the Page type), a report or dashboard (Data), slides, a doc, a design, a sheet,
   a whiteboard, or a type of your own. Pages reach this Mac only, so charts, fonts and pictures must be in the page.
-- Settings › "Show pages Copilot opens in Orchard, not in the browser": when Copilot opens a page, it shows here.
+- Pages Copilot opens show here, not in the browser (Settings, on by default). Right-click › Open in Browser asks
+  first: outside Orchard a page can reach the sites its artifact lists.
+- LAN sharing (the Share panel's "on this network") is off: Orchard's guard keeps Open Artifacts on this Mac. Turn
+  on Settings › "Allow sharing artifacts on my local network" to use it; leave it off on office or public Wi-Fi.
 - The pages come from Open Artifacts running on this Mac (127.0.0.1). They cannot reach the internet.
 
 ### Who can reach the artifact pages

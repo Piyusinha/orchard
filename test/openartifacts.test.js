@@ -92,3 +92,27 @@ test('the network guard keeps Open Artifacts on this Mac', async () => {
   assert.strictEqual(res.childShell, '');
   assert.match(fs.readFileSync(path.join(home, '.orchard', 'logs', 'blocked.log'), 'utf8'), /example\.com|1\.1\.1\.1/);
 });
+
+test('the guard keeps Open Artifacts\' servers on this Mac unless LAN sharing is allowed', async () => {
+  const guard = path.join(__dirname, '..', 'src', 'oa', 'oa-guard.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gl-'));
+  const code = `
+    const net = require('net');
+    const tryListen = (...a) => new Promise((ok) => { const s = net.createServer(); s.once('error', (e) => ok({ error: e.code })); s.listen(...a, () => { const ad = s.address(); s.close(); ok({ address: ad.address }); }); });
+    const out = {};
+    out.lanAddress = await tryListen(0, '0.0.0.0');
+    out.noAddress = await tryListen(0);
+    out.optionsNoHost = await tryListen({ port: 0 });
+    out.loopback = await tryListen(0, '127.0.0.1');
+    require('fs').mkdirSync(require('path').join(process.env.HOME, '.orchard'), { recursive: true });
+    require('fs').writeFileSync(require('path').join(process.env.HOME, '.orchard', 'allow-lan'), 'x');
+    out.lanAllowed = await tryListen(0, '0.0.0.0');
+    console.log(JSON.stringify(out));`;
+  const res = await new Promise((resolve, reject) => execFile(process.execPath, ['--input-type=commonjs', '-e', `(async () => { const require = (await import('node:module')).createRequire(process.cwd() + '/'); ${code} })()`], { env: { ...process.env, HOME: home, NODE_OPTIONS: `--import=${guard}` } }, (err, stdout, stderr) => (err ? reject(new Error(stderr)) : resolve(JSON.parse(stdout)))));
+  assert.deepStrictEqual(res.lanAddress, { error: 'EACCES' });
+  assert.deepStrictEqual(res.noAddress, { address: '127.0.0.1' });
+  assert.deepStrictEqual(res.optionsNoHost, { address: '127.0.0.1' });
+  assert.deepStrictEqual(res.loopback, { address: '127.0.0.1' });
+  assert.deepStrictEqual(res.lanAllowed, { address: '0.0.0.0' });
+  assert.match(fs.readFileSync(path.join(home, '.orchard', 'logs', 'blocked.log'), 'utf8'), /blocked listen 0\.0\.0\.0/);
+});

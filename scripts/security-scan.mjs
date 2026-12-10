@@ -156,7 +156,7 @@ const guard = readFileSync(join(root, 'src/oa/oa-guard.mjs'), 'utf8');
 (/OPEN_ARTIFACTS_RUNTIME_UPDATE=off/.test(setup) ? ok : fail)('automatic runtime updates off (fixed version, nothing downloaded later)');
 (/NODE_OPTIONS="--import=\$\{GUARD\}/.test(setup) ? ok : fail)('the launcher loads the network guard into the daemon and its Node helpers');
 (/share\.enabled', 'false'/.test(setup) ? ok : fail)('sharing to the web turned off');
-for (const fn of ['Socket.prototype.connect', 'dns.lookup', 'syncBuiltinESMExports']) (guard.includes(fn) ? ok : fail)(`guard covers ${fn}`);
+for (const fn of ['Socket.prototype.connect', 'Server.prototype.listen', 'allow-lan', 'dns.lookup', 'syncBuiltinESMExports']) (guard.includes(fn) ? ok : fail)(`guard covers ${fn}`);
 const oaDir = join(root, 'node_modules', '@open-artifact', 'cli');
 if (existsSync(oaDir)) {
   const pkg = JSON.parse(readFileSync(join(oaDir, 'package.json'), 'utf8'));
