@@ -35,6 +35,9 @@ const DEFAULT_SETTINGS = {
   notifyWhenNeeded: true,
   optionIsMeta: false,
   scrollback: 10000,
+  autoOpenArtifacts: true,
+  nudgeOnComments: true,
+  connectLimit: 5,
 };
 
 function cleanSettings(s) {
@@ -44,7 +47,8 @@ function cleanSettings(s) {
   if (typeof s.fontFamily === 'string' && s.fontFamily.length < 200) out.fontFamily = s.fontFamily;
   if (Number.isFinite(s.fontSize)) out.fontSize = Math.min(32, Math.max(8, Math.round(s.fontSize)));
   if (Number.isFinite(s.scrollback)) out.scrollback = Math.min(200000, Math.max(1000, Math.round(s.scrollback)));
-  for (const k of ['restoreTabs', 'resumeCopilot', 'dimInactivePanes', 'notifyWhenNeeded', 'optionIsMeta']) {
+  if (Number.isFinite(s.connectLimit)) out.connectLimit = Math.min(20, Math.max(1, Math.round(s.connectLimit)));
+  for (const k of ['restoreTabs', 'resumeCopilot', 'dimInactivePanes', 'notifyWhenNeeded', 'optionIsMeta', 'autoOpenArtifacts', 'nudgeOnComments']) {
     if (typeof s[k] === 'boolean') out[k] = s[k];
   }
   return out;

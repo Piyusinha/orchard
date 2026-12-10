@@ -7,6 +7,10 @@ const { PtyManager } = require('./pty.js');
 const clip = require('./clipboard.js');
 const memory = require('./memory.js');
 const { Store, cleanSettings } = require('./store.js');
+const { OpenArtifacts } = require('./openartifacts.js');
+const { ArtifactViews } = require('./oaview.js');
+const copilot = require('./copilot.js');
+const os = require('os');
 
 const VERSION = app.getVersion();
 const RENDERER = path.join(__dirname, '..', 'renderer', 'index.html');
@@ -25,6 +29,10 @@ let win = null;
 let store = null;
 let settings = null;
 let ptys = null;
+let oa = null;
+let views = null;
+let hooks = null;
+const EVENTS_DIR = path.join(os.homedir(), '.orchard', 'run', String(process.pid));
 
 function send(channel, ...args) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
@@ -104,6 +112,8 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
+        { label: 'Command Palette…', accelerator: 'CmdOrCtrl+K', click: cmd('palette') },
+        { type: 'separator' },
         { label: 'Zoom Pane', accelerator: 'Shift+CmdOrCtrl+Enter', click: cmd('zoomPane') },
         { label: 'Next Pane', accelerator: 'CmdOrCtrl+]', click: cmd('nextPane') },
         { label: 'Previous Pane', accelerator: 'CmdOrCtrl+[', click: cmd('prevPane') },
@@ -126,6 +136,23 @@ function buildMenu() {
         { type: 'separator' },
         { role: 'togglefullscreen' },
         { label: 'Developer Tools', accelerator: 'Alt+CmdOrCtrl+I', click: () => win && win.webContents.toggleDevTools() },
+      ],
+    },
+    {
+      label: 'Copilot',
+      submenu: [
+        { label: 'Show Artifacts', accelerator: 'Alt+CmdOrCtrl+P', click: cmd('togglePreview') },
+        { label: 'Artifact Library', accelerator: 'Alt+CmdOrCtrl+A', click: cmd('library') },
+        { label: 'Reload Artifact', accelerator: 'Alt+CmdOrCtrl+R', click: cmd('reloadPreview') },
+        { type: 'separator' },
+        { label: 'Memory', accelerator: 'Alt+CmdOrCtrl+M', click: cmd('memory') },
+        { label: 'Save Selection to Memory…', click: cmd('saveToMemory') },
+        { type: 'separator' },
+        { label: 'Connect Session…', accelerator: 'Alt+CmdOrCtrl+L', click: cmd('connect') },
+        { label: 'Disconnect Sessions', click: cmd('disconnect') },
+        { label: 'New Copilot Pane', accelerator: 'Alt+CmdOrCtrl+N', click: cmd('newCopilot') },
+        { type: 'separator' },
+        { label: 'Restart Open Artifacts', click: () => oa && oa.restart() },
       ],
     },
     {
@@ -183,6 +210,7 @@ function createWindow() {
     },
   });
   win.once('ready-to-show', () => win.show());
+  views = new ArtifactViews({ win, log: (url) => blocked.push(url), onEvent: (e) => send('oa:view', e) });
   win.on('close', () => {
     if (!win.isDestroyed()) store.write('window.json', win.getBounds());
   });
@@ -190,8 +218,10 @@ function createWindow() {
   win.on('blur', () => send('windowFocus', false));
   win.on('closed', () => {
     win = null;
+    views = null;
     ptys.killAll();
   });
+  win.webContents.once('did-finish-load', () => oa && oa.start());
   win.loadFile(RENDERER);
 }
 
@@ -237,6 +267,34 @@ function registerIpc() {
   });
   handle('mem:status', () => memory.status());
   handle('mem:save', (note) => memory.save(note || {}));
+  handle('mem:context', (cwd) => memory.context(String(cwd || '')));
+  handle('mem:search', (q, cwd) => memory.search(String(q || ''), String(cwd || '')));
+  handle('mem:open', (title, cwd) => memory.open(String(title || ''), String(cwd || '')));
+  handle('mem:proposals', () => memory.proposals());
+  handle('mem:decide', (action, n) => memory.decide(String(action), Number(n)));
+  handle('oa:status', () => ({ state: oa.state, error: oa.error, version: oa.version || '', log: oa.logTail.slice(-60).join('\n') }));
+  handle('oa:list', () => (oa.state === 'ready' ? oa.refresh().catch(() => oa.list()) : oa.list()));
+  handle('oa:view', (id) => oa.view(String(id)));
+  handle('oa:home', () => oa.homeUrl());
+  handle('oa:restart', () => oa.restart());
+  on('views:sync', (list) => views && views.sync(list));
+  handle('views:cmd', (id, name) => views && views.command(String(id), String(name)));
+  handle('views:url', (id) => (views ? views.currentUrl(String(id)) : ''));
+  handle('show:file', (p) => {
+    const f = String(p || '');
+    if (f.startsWith(path.join(os.homedir(), 'Downloads') + path.sep) && fs.existsSync(f)) shell.showItemInFolder(f);
+  });
+  handle('copilot:session', (paneId) => {
+    const s = hooks.sessions.get(String(paneId));
+    if (!s) return null;
+    const file = copilot.transcriptPath(s.sessionId, s.transcriptPath);
+    const messages = file ? copilot.readTranscript(file) : [];
+    const conversation = copilot.conversationText(messages);
+    const reply = copilot.lastReply(messages);
+    return { sessionId: s.sessionId, cwd: s.cwd || '', hasTranscript: !!file, turns: messages.length, reply, conversation, replyTokens: copilot.tokens(reply), conversationTokens: copilot.tokens(conversation) };
+  });
+  handle('copilot:sessions', () => Object.fromEntries([...hooks.sessions].map(([pane, s]) => [pane, s.sessionId])));
+  handle('copilot:forget', (paneId) => hooks.forget(String(paneId)));
   handle('layout:load', () => (settings.restoreTabs ? store.read('layout.json', null) : null));
   handle('layout:save', (layout) => store.write('layout.json', layout));
   handle('settings:get', () => settings);
@@ -268,10 +326,12 @@ function registerIpc() {
 function lockDownContents() {
   app.on('web-contents-created', (_e, contents) => {
     contents.on('will-navigate', (ev, url) => {
+      if (views && views.owns(contents)) return; // artifact pages: checked in oaview.js
       if (url !== RENDERER_URL) ev.preventDefault();
     });
     contents.on('will-attach-webview', (ev) => ev.preventDefault());
-    contents.setWindowOpenHandler(({ url }) => {
+    contents.setWindowOpenHandler(({ url }) => { // artifact pages replace this with their own
+
       if (netguard.isSafeExternal(url)) shell.openExternal(url);
       return { action: 'deny' };
     });
@@ -283,7 +343,7 @@ function testHooks() {
   const shot = process.env.ORCHARD_TEST_SCREENSHOT;
   const script = process.env.ORCHARD_TEST_SCRIPT;
   const netlog = process.env.ORCHARD_TEST_NETLOG;
-  if (!shot && !script) return;
+  if (!shot && !script && !process.env.ORCHARD_TEST_XSHOT) return;
   win.webContents.once('did-finish-load', async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     if (process.env.ORCHARD_TEST_CLIP_URIS && typeof clipboard.writeBuffer === 'function') clipboard.writeBuffer('text/uri-list', Buffer.from(process.env.ORCHARD_TEST_CLIP_URIS));
@@ -298,6 +358,12 @@ function testHooks() {
       await wait(800);
     }
     if (shot) fs.writeFileSync(shot, (await win.webContents.capturePage()).toPNG());
+    // The whole screen, artifact pages included (they are separate views): X11 test runs only.
+    if (process.env.ORCHARD_TEST_XSHOT) {
+      try {
+        require('child_process').execFileSync('import', ['-window', 'root', process.env.ORCHARD_TEST_XSHOT]);
+      } catch {}
+    }
     if (process.env.ORCHARD_TEST_RESULT) fs.writeFileSync(process.env.ORCHARD_TEST_RESULT, JSON.stringify({ result, blocked }, null, 1));
     if (netlog) fs.writeFileSync(netlog, JSON.stringify(blocked));
     app.quit();
@@ -311,8 +377,16 @@ app.whenReady().then(() => {
   netguard.install(session.defaultSession, (url) => blocked.push(url));
   lockDownContents();
   clip.cleanOldPastes();
+  fs.mkdirSync(EVENTS_DIR, { recursive: true, mode: 0o700 });
+  hooks = new copilot.HookWatcher(EVENTS_DIR);
+  hooks.on('event', (e) => send('copilot:event', e));
+  oa = new OpenArtifacts();
+  oa.on('state', (st) => send('oa:state', st));
+  oa.on('changed', (e) => send('oa:changed', e));
+  oa.on('wake', (e) => send('oa:wake', e));
   ptys = new PtyManager({
     version: VERSION,
+    env: { ORCHARD_EVENTS_DIR: EVENTS_DIR },
     onData: (id, data) => send('pty:data', id, data),
     onExit: (id, code, signal) => send('pty:exit', id, code, signal),
   });
@@ -336,4 +410,12 @@ app.on('activate', () => {
 app.on('window-all-closed', () => {
   if (ptys) ptys.killAll();
   app.quit();
+});
+
+app.on('will-quit', () => {
+  if (oa) oa.stop();
+  if (hooks) hooks.stop();
+  try {
+    fs.rmSync(EVENTS_DIR, { recursive: true, force: true });
+  } catch {}
 });

@@ -4,9 +4,9 @@ const assert = require('node:assert');
 const N = require('../src/main/netguard.js');
 
 test('only local files and this Mac are allowed', () => {
-  for (const u of ['file:///Users/p/app/index.html', 'data:image/png;base64,AA', 'blob:file:///x', 'devtools://devtools/x', 'http://127.0.0.1:4890/a/1', 'ws://localhost:4890/x', 'http://[::1]:80/'])
+  for (const u of ['file:///Users/p/app/index.html', 'data:image/png;base64,AA', 'blob:file:///x', 'devtools://devtools/x', 'http://127.0.0.1:4890/a/1', 'ws://localhost:4890/x', 'http://[::1]:80/', 'http://art_0mx.frame.localhost:40383/_f/1/', 'http://deck.frame.localhost:1/'])
     assert.ok(N.isAllowedUrl(u), u);
-  for (const u of ['https://fonts.googleapis.com/css', 'https://api.github.com', 'http://127.0.0.1.evil.com/', 'http://localhost.evil.com', 'wss://example.com', 'ftp://127.0.0.1/', 'chrome://settings', 'javascript:alert(1)', 'not a url'])
+  for (const u of ['https://fonts.googleapis.com/css', 'https://api.github.com', 'http://127.0.0.1.evil.com/', 'http://localhost.evil.com', 'http://x.localhost.evil.com/', 'http://evil.com/.localhost', 'http://frame.localhost@evil.com/', 'wss://example.com', 'ftp://127.0.0.1/', 'chrome://settings', 'javascript:alert(1)', 'not a url'])
     assert.ok(!N.isAllowedUrl(u), u);
 });
 

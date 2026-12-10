@@ -30,7 +30,7 @@ function userShell() {
 const DROP_ENV = [/^ELECTRON_/, /^ORCHARD_TEST/, /^NODE_OPTIONS$/, /^GOOGLE_API_KEY$/, /^CHROME_/];
 
 /** Environment for a pane: yours, plus what terminals set, minus Electron's own variables. */
-function paneEnv(paneId, version) {
+function paneEnv(paneId, version, extra = {}) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (typeof v === 'string' && !DROP_ENV.some((re) => re.test(k))) env[k] = v;
@@ -40,6 +40,7 @@ function paneEnv(paneId, version) {
   env.TERM_PROGRAM = 'Orchard';
   env.TERM_PROGRAM_VERSION = version || '0';
   env.ORCHARD_PANE_ID = paneId;
+  for (const [k, v] of Object.entries(extra)) if (typeof v === 'string' && v) env[k] = v;
   if (!env.LANG && !env.LC_ALL) env.LANG = 'en_US.UTF-8'; // apps opened from Finder get no LANG
   if (!env.HOME) env.HOME = os.homedir();
   return env;
@@ -69,8 +70,9 @@ function cwdOf(pid) {
 }
 
 class PtyManager {
-  constructor({ version, onData, onExit }) {
+  constructor({ version, onData, onExit, env = {} }) {
     this.version = version;
+    this.extraEnv = env;
     this.onData = onData;
     this.onExit = onExit;
     this.ptys = new Map();
@@ -86,7 +88,7 @@ class PtyManager {
       cols: Math.max(2, cols | 0),
       rows: Math.max(1, rows | 0),
       cwd: safeCwd(cwd),
-      env: paneEnv(id, this.version),
+      env: paneEnv(id, this.version, this.extraEnv),
     });
     this.ptys.set(id, p);
     p.onData((d) => this._queue(id, d));

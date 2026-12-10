@@ -45,6 +45,11 @@ const S = {
   windowFocused: document.hasFocus(),
   home: '',
   seq: 0,
+  sessionPane: new Map(), // Copilot session id -> pane id
+  links: [], // connected sessions
+  artifacts: [],
+  oa: { state: 'off', error: '' },
+  waitingCopilot: new Map(), // pane id -> function to run once Copilot has started there
 };
 
 const newId = (p) => `${p}${Date.now().toString(36)}${(S.seq++).toString(36)}`;
@@ -54,8 +59,9 @@ const focusedPane = () => {
   return t ? S.panes.get(t.focus) : null;
 };
 const basename = (p) => (p ? p.replace(/\/+$/, '').split('/').pop() || '/' : '');
-const isCopilot = (p) => p.proc === 'copilot' || /copilot/i.test(p.title || '');
-const paneLabel = (p) => (isCopilot(p) ? 'copilot' : p.proc && !SHELLS.has(p.proc) ? p.proc : basename(p.cwd) || 'shell');
+const isPreview = (p) => p && p.kind === 'preview';
+const isCopilot = (p) => !isPreview(p) && (p.proc === 'copilot' || !!p.sessionId || /copilot/i.test(p.title || ''));
+const paneLabel = (p) => (isPreview(p) ? (p.home ? 'Artifact library' : p.pageTitle || 'artifact') : isCopilot(p) ? 'copilot' : p.proc && !SHELLS.has(p.proc) ? p.proc : basename(p.cwd) || 'shell');
 const tabOf = (p) => S.tabs.find((t) => t.id === p.tabId);
 const tabTitle = (t) => {
   if (t.customTitle) return t.customTitle;
@@ -81,23 +87,26 @@ function sheet(build, { wide = false } = {}) {
     if (e.key === 'Escape') { e.preventDefault(); closeSheet(); }
   });
   $('#modal-root').append(scrim);
+  syncViews();
   build(panel);
   const first = panel.querySelector('input, select, .list button, button.primary');
   if (first) first.focus();
 }
 function closeSheet() {
   $('#modal-root').replaceChildren();
+  syncViews();
   const p = focusedPane();
-  if (p && p.term) p.term.focus();
+  if (p) focusPaneId(p.id, true);
 }
 const sheetOpen = () => !!$('#modal-root').firstChild;
 
 // ---------- panes
-function makePane(tab, { cwd = '', copilot = false } = {}) {
+function makePane(tab, { cwd = '', copilot = false, kind = 'term', artifactId = null, home = false } = {}) {
   const id = newId('p');
+  if (kind === 'preview') return makePreviewPane(tab, id, { cwd, artifactId, home });
   const host = h('div', { class: 'host' });
   const el = h('div', { class: 'pane', 'data-pane': id }, host);
-  const p = { id, tabId: tab.id, el, host, term: null, fit: null, search: null, alive: false, opened: false, cwd, proc: '', title: '', resumeCopilot: copilot, exitCode: null, needs: false };
+  const p = { id, kind: 'term', tabId: tab.id, el, host, term: null, fit: null, search: null, alive: false, opened: false, cwd, proc: '', title: '', resumeCopilot: copilot, exitCode: null, needs: false, sessionId: null, agent: 'idle', inbox: [] };
   S.panes.set(id, p);
   el.addEventListener('mousedown', () => focusPaneId(id, false), true);
   el.addEventListener('contextmenu', (e) => { e.preventDefault(); contextMenu(p); });
@@ -184,7 +193,12 @@ function fitNow(p) {
 }
 
 function disposePane(p) {
-  api.pty.kill(p.id);
+  if (!isPreview(p)) {
+    api.pty.kill(p.id);
+    api.copilot.forget(p.id);
+    endLinksOf(p.id, 'closed');
+    if (p.sessionId) S.sessionPane.delete(p.sessionId);
+  }
   if (p.term) p.term.dispose();
   p.el.remove();
   S.panes.delete(p.id);
@@ -208,6 +222,7 @@ function newTab({ cwd, focus = true } = {}) {
 function selectTab(i) {
   if (i < 0 || i >= S.tabs.length) return;
   S.active = i;
+  S.tabs[i].done = false;
   S.tabs.forEach((t, j) => t.view.classList.toggle('hidden', j !== i));
   renderTab(S.tabs[i]);
   focusPaneId(S.tabs[i].focus, true);
@@ -238,8 +253,10 @@ function renderTab(tab) {
     tab.view.append(h('div', { class: 'pill', style: 'top: 10px; right: 14px', text: `Zoomed · ${L.panes(tab.tree).length - 1} other pane(s) hidden · ⇧⌘↩ to restore` }));
   }
   const visible = tab.zoom ? [tab.zoom] : L.panes(tab.tree);
-  if (S.tabs[S.active] === tab) requestAnimationFrame(() => visible.forEach((id) => openTerminal(S.panes.get(id))));
+  if (S.tabs[S.active] === tab) requestAnimationFrame(() => visible.forEach((id) => { const q = S.panes.get(id); if (!isPreview(q)) openTerminal(q); }));
+  for (const id of L.panes(tab.tree)) drawLinkPill(S.panes.get(id));
   applyDim(tab);
+  syncViews();
 }
 
 function startDrag(e, tab, node, path, i, wrap) {
@@ -295,8 +312,10 @@ function focusPaneId(id, moveKeyboard = true) {
     p.needs = false;
     tab.needs = L.panes(tab.tree).some((pid) => S.panes.get(pid).needs);
   }
+  if (p.agent === 'done') { p.agent = 'idle'; renderChrome(); }
   applyDim(tab);
   if (moveKeyboard && p.term) p.term.focus();
+  if (moveKeyboard && isPreview(p) && p.url && !sheetOpen() && !drawerOpen()) api.artifacts.command(p.id, 'focus');
   if (changed) {
     renderChrome();
     refreshInfo(p);
@@ -320,7 +339,7 @@ function split(dir) {
 async function closePane(p = focusedPane(), ask = true) {
   if (!p) return;
   const tab = tabOf(p);
-  if (ask && p.alive && p.proc && !SHELLS.has(p.proc)) {
+  if (ask && !isPreview(p) && p.alive && p.proc && !SHELLS.has(p.proc)) {
     const ok = await api.confirm({ message: `Close the pane running ${paneLabel(p)}?`, detail: 'The program in it will be stopped.', ok: 'Close Pane' });
     if (!ok) return;
   }
@@ -338,7 +357,7 @@ async function closePane(p = focusedPane(), ask = true) {
 
 async function closeTab(tab = activeTab(), ask = true) {
   if (!tab) return;
-  const running = L.panes(tab.tree || L.pane('x')).map((id) => S.panes.get(id)).filter((p) => p && p.alive && p.proc && !SHELLS.has(p.proc));
+  const running = L.panes(tab.tree || L.pane('x')).map((id) => S.panes.get(id)).filter((p) => p && !isPreview(p) && p.alive && p.proc && !SHELLS.has(p.proc));
   if (ask && running.length) {
     const ok = await api.confirm({ message: `Close “${tabTitle(tab)}”?`, detail: `Still running: ${running.map(paneLabel).join(', ')}. Copilot sessions are saved; reopen them with copilot --continue.`, ok: 'Close Tab' });
     if (!ok) return;
@@ -366,12 +385,14 @@ function zoomPane() {
 
 // ---------- copy, paste, drop, send
 function copySelection(p = focusedPane()) {
+  if (isPreview(p)) { api.artifacts.command(p.id, 'copy'); return true; }
   if (!p || !p.term || !p.term.hasSelection()) return false;
   api.clipboard.writeText(p.term.getSelection());
   return true;
 }
 
 async function pasteInto(p = focusedPane()) {
+  if (isPreview(p)) return api.artifacts.command(p.id, 'paste');
   if (!p || !p.term || !p.alive) return;
   const r = await api.clipboard.readForPaste();
   if (!r || !r.text) return;
@@ -381,7 +402,7 @@ async function pasteInto(p = focusedPane()) {
 }
 
 async function dropInto(p, dt) {
-  if (!p.term || !p.alive) return;
+  if (isPreview(p) || !p.term || !p.alive) return;
   const files = [...(dt.files || [])];
   const paths = [];
   for (const f of files) {
@@ -401,6 +422,7 @@ async function dropInto(p, dt) {
 }
 
 function lastReply(p) {
+  if (!p || !p.term) return '';
   const buf = p.term.buffer.active;
   const lines = [];
   for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? '');
@@ -444,6 +466,7 @@ function pickTarget(p, text) {
 }
 
 function saveToMemory(p = focusedPane()) {
+  if (isPreview(p)) return toast('Select text in a terminal pane', 'Save to memory works on terminal text.', [], 'warn');
   if (!p || !p.term) return;
   const text = p.term.getSelection() || '';
   if (!text.trim()) return toast('Select some text first', 'Then press ⇧⌘M to save it to memory.', [], 'warn');
@@ -469,6 +492,7 @@ function saveToMemory(p = focusedPane()) {
 }
 
 async function contextMenu(p) {
+  if (isPreview(p)) return;
   focusPaneId(p.id);
   const tab = tabOf(p);
   const r = await api.menu.context({ hasSelection: !!(p.term && p.term.hasSelection()), targets: otherPanes(p), zoomed: !!tab.zoom });
@@ -479,6 +503,7 @@ async function contextMenu(p) {
 
 // ---------- find
 function openFind(p = focusedPane()) {
+  if (isPreview(p)) return toast('Find works in terminal panes', 'Artifact pages have their own search where they offer one.', [], 'warn');
   if (!p || !p.term) return;
   let bar = p.el.querySelector('.findbar');
   if (bar) { bar.querySelector('input').select(); bar.querySelector('input').focus(); return; }
@@ -522,10 +547,14 @@ function gotoNeedsYou() {
 function renderChrome() {
   const bar = $('#tabbar');
   bar.replaceChildren(...S.tabs.map((t, i) => {
-    const dot = t.needs ? h('span', { class: 'dot needs' }) : t.error ? h('span', { class: 'dot error' }) : null;
+    const agents = L.panes(t.tree).map((id) => S.panes.get(id)).filter(Boolean);
+    const working = agents.some((q) => q.agent === 'working');
+    const done = i !== S.active && agents.some((q) => q.agent === 'done');
+    const linked = agents.some((q) => S.links.some((k) => k.a === q.id || k.b === q.id));
+    const dot = t.needs ? h('span', { class: 'dot needs', title: 'Needs you' }) : working ? h('span', { class: 'dot working', title: 'Copilot is working' }) : done ? h('span', { class: 'dot done', title: 'Copilot finished' }) : t.error ? h('span', { class: 'dot error' }) : null;
     const b = h('button', { class: `tab${i === S.active ? ' active' : ''}`, role: 'tab', 'aria-selected': i === S.active ? 'true' : 'false', onclick: () => selectTab(i), ondblclick: () => renameTab(t) },
       h('button', { class: 'close', 'aria-label': 'Close tab', text: '×', onclick: (e) => { e.stopPropagation(); closeTab(t); } }),
-      dot, h('span', { class: 'name', text: tabTitle(t) }), i < 9 ? h('span', { class: 'key', text: `⌘${i + 1}` }) : null);
+      dot, h('span', { class: 'name', text: tabTitle(t) }), linked ? h('span', { class: 'link', title: 'Connected session', text: '⇄' }) : null, i < 9 ? h('span', { class: 'key', text: `⌘${i + 1}` }) : null);
     return b;
   }), h('button', { id: 'new-tab', 'aria-label': 'New tab', text: '+ ⌘T', onclick: () => newTab() }));
   const t = activeTab();
@@ -549,7 +578,7 @@ function renameTab(t = activeTab()) {
 const SHORTCUTS = [
   ['Tabs and panes', [['New tab', '⌘T'], ['Go to tab 1–9', '⌘1 … ⌘9'], ['Tab that needs you', '⇧⌘U'], ['Split right', '⌘D'], ['Split down', '⇧⌘D'], ['Move between panes', '⌥⌘ ←↑↓→'], ['Next / previous pane', '⌘] / ⌘['], ['Zoom pane', '⇧⌘↩'], ['Restart pane', '⌘R'], ['Close pane', '⌘W'], ['Close tab', '⌥⌘W']]],
   ['Copy and send', [['Copy', '⌘C'], ['Paste (text, files, pictures)', '⌘V'], ['Copy last reply', '⇧⌘C'], ['Send selection to…', '⌥⌘S'], ['Find in pane', '⌘F'], ['Clear pane', '⇧⌘K']]],
-  ['Memory and app', [['Save selection to memory', '⇧⌘M'], ['Bigger / smaller text', '⌘= / ⌘-'], ['Settings', '⌘,'], ['All shortcuts', '⌘/']]],
+  ['Copilot, artifacts, memory', [['Command palette', '⌘K'], ['New Copilot pane', '⌥⌘N'], ['Show artifacts', '⌥⌘P'], ['Artifact library', '⌥⌘A'], ['Reload artifact', '⌥⌘R'], ['Memory', '⌥⌘M'], ['Save selection to memory', '⇧⌘M'], ['Connect session', '⌥⌘L'], ['Bigger / smaller text', '⌘= / ⌘-'], ['Settings', '⌘,'], ['All shortcuts', '⌘/']]],
 ];
 function showShortcuts() {
   sheet((panel) => {
@@ -568,6 +597,16 @@ function showSettings() {
       box.addEventListener('change', () => api.settings.set(key, box.checked));
       return h('label', { class: 'row' }, box, label);
     };
+    const limit = h('select', { 'aria-label': 'Reply limit' }, [1, 2, 3, 5, 8, 10, 20].map((n) => h('option', { value: String(n), text: `${n} repl${n === 1 ? 'y' : 'ies'}` })));
+    limit.value = String(s.connectLimit);
+    limit.addEventListener('change', () => api.settings.set('connectLimit', Number(limit.value)));
+    const oaLine = h('div', { class: 'sub' });
+    const memLine = h('div', { class: 'sub' });
+    api.artifacts.status().then((st) => {
+      const words = { ready: `Open Artifacts ${st.version || ''} is running on this Mac only.`, starting: 'Open Artifacts is starting.', missing: 'Open Artifacts is not set up: run ./install.sh.', error: `Open Artifacts stopped: ${st.error}`, off: 'Open Artifacts is off.' };
+      oaLine.replaceChildren(words[st.state] || st.state, ' ', h('a', { href: '#', text: 'Log', onclick: (e) => { e.preventDefault(); showOaLog(); } }));
+    });
+    api.memory.status().then((m) => { memLine.textContent = m.installed ? `Memory: ck ${m.version}.` : 'Memory: ck is not installed.'; });
     const theme = h('select', { 'aria-label': 'Theme' }, ['dark', 'light'].map((t) => h('option', { value: t, text: t === 'dark' ? 'Dark' : 'Light' })));
     theme.value = s.theme;
     theme.addEventListener('change', () => api.settings.set('theme', theme.value));
@@ -580,6 +619,11 @@ function showSettings() {
       check('dimInactivePanes', 'Dim panes that are not focused'),
       check('notifyWhenNeeded', 'Show a Mac notification when another tab needs me'),
       check('optionIsMeta', 'Use Option as Meta (for Emacs-style keys)'),
+      h('h3', { text: 'Copilot and artifacts' }),
+      check('autoOpenArtifacts', 'Open an artifact beside the Copilot that is making it'),
+      check('nudgeOnComments', 'When I comment on an artifact, put a note at Copilot’s prompt'),
+      h('label', {}, 'Connected sessions stop after', limit),
+      oaLine, memLine,
       h('div', { class: 'buttons' }, h('button', { class: 'primary', text: 'Done', onclick: closeSheet })));
   });
 }
@@ -600,12 +644,14 @@ function applySettings(s) {
 
 // ---------- info, saving, restoring
 async function refreshInfo(p) {
-  if (!p || !p.alive) return;
+  if (!p || isPreview(p) || !p.alive) return;
   const i = await api.pty.info(p.id);
   if (!i || !i.alive) return;
   const changed = i.cwd !== p.cwd || i.process !== p.proc;
   if (i.cwd) p.cwd = i.cwd;
+  const wasCopilot = p.proc === 'copilot';
   p.proc = i.process || '';
+  if (wasCopilot && p.proc !== 'copilot' && p.proc !== 'node') copilotEnded(p);
   if (changed) { renderChrome(); saveSoon(); }
 }
 setInterval(() => {
@@ -625,6 +671,7 @@ function saveNow() {
     focus: L.panes(t.tree).indexOf(t.focus),
     tree: L.mapPanes(t.tree, (n) => {
       const p = S.panes.get(n.id);
+      if (isPreview(p)) return { type: 'pane', id: n.id, kind: 'preview', cwd: p.cwd || '', artifactId: p.artifactId || null, home: !!p.home };
       return { type: 'pane', id: n.id, cwd: p.cwd || '', copilot: isCopilot(p) };
     }),
   }));
@@ -640,12 +687,14 @@ function restore(layout) {
     const tab = { id: newId('t'), view: h('div', { class: 'tabview hidden' }), tree: null, focus: null, zoom: null, customTitle: typeof saved.customTitle === 'string' ? saved.customTitle.slice(0, 80) : '', needs: false, error: false };
     $('#tabs').append(tab.view);
     tab.tree = L.mapPanes(tree, (n) => {
-      const p = makePane(tab, { cwd: typeof n.cwd === 'string' ? n.cwd : '', copilot: n.copilot === true });
-      count++;
+      const preview = n.kind === 'preview';
+      const p = makePane(tab, { cwd: typeof n.cwd === 'string' ? n.cwd : '', copilot: n.copilot === true, kind: preview ? 'preview' : 'term', artifactId: typeof n.artifactId === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(n.artifactId) ? n.artifactId : null, home: n.home === true });
+      if (!preview) count++;
       return L.pane(p.id);
     });
     const ids = L.panes(tab.tree);
     tab.focus = ids[Math.max(0, Math.min(ids.length - 1, saved.focus | 0))];
+    if (ids.every((id) => isPreview(S.panes.get(id)))) { ids.forEach((id) => S.panes.delete(id)); tab.view.remove(); continue; }
     S.tabs.push(tab);
   }
   if (!S.tabs.length) return false;
@@ -654,9 +703,625 @@ function restore(layout) {
   return true;
 }
 
+// ---------- artifact previews (Open Artifacts, running on this Mac)
+const TYPE_NAMES = { deck: 'Slides', slides: 'Slides', canvas: 'Design', design: 'Design', doc: 'Doc', docs: 'Doc', sheet: 'Sheet', sheets: 'Sheet', dashboard: 'Data', data: 'Data', whiteboard: 'Whiteboard', motion: 'Motion', page: 'Page', 'design-system': 'Design system' };
+const typeName = (t) => TYPE_NAMES[String(t || '').toLowerCase()] || (t ? String(t)[0].toUpperCase() + String(t).slice(1) : 'Artifact');
+const drawerOpen = () => !$('#drawer').classList.contains('hidden');
+const previewIn = (tab) => tab && tab.tree ? L.panes(tab.tree).map((id) => S.panes.get(id)).find(isPreview) || null : null;
+
+function makePreviewPane(tab, id, { cwd, artifactId, home }) {
+  const title = h('span', { class: 'ptitle', text: home ? 'Artifact library' : 'Artifact' });
+  const kind = h('span', { class: 'pkind' });
+  const flash = h('span', { class: 'pflash', text: 'Updated' });
+  const btn = (label, text, fn) => h('button', { 'aria-label': label, title: label, text, onclick: (e) => { e.stopPropagation(); fn(); } });
+  const head = h('div', { class: 'phead' }, kind, title, flash, h('span', { class: 'grow' }),
+    btn('Back', '‹', () => api.artifacts.command(id, 'back')),
+    btn('Reload ⌥⌘R', '↻', () => reloadPreview(S.panes.get(id))),
+    btn('Artifact library ⌥⌘A', '▦', () => setPreviewTarget(S.panes.get(id), { home: true })),
+    btn('Zoom pane ⇧⌘↩', '⤢', () => { focusPaneId(id, false); zoomPane(); }),
+    btn('Close preview', '✕', () => closePane(S.panes.get(id), false)));
+  const body = h('div', { class: 'pbody' });
+  const el = h('div', { class: 'pane preview', 'data-pane': id }, head, body);
+  const p = { id, kind: 'preview', tabId: tab.id, el, head, body, titleEl: title, kindEl: kind, flashEl: flash, cwd, artifactId, home, url: '', pageTitle: '', state: 'idle', error: '', needs: false, alive: false, agent: 'idle' };
+  S.panes.set(id, p);
+  el.addEventListener('mousedown', () => focusPaneId(id, false), true);
+  new ResizeObserver(() => syncViews()).observe(body);
+  setPreviewTarget(p, { artifactId, home });
+  return p;
+}
+
+function drawPreviewState(p) {
+  const a = S.artifacts.find((x) => x.id === p.artifactId);
+  p.titleEl.textContent = p.home ? 'Artifact library' : (a && a.title) || p.pageTitle || 'Artifact';
+  p.kindEl.textContent = p.home ? '' : a ? typeName(a.type) : '';
+  p.kindEl.style.display = p.kindEl.textContent ? '' : 'none';
+  // A showing page has its own title bar; Orchard's bar is for the states before it.
+  p.el.classList.toggle('ready', p.state === 'ready');
+  syncViews();
+  if (p.state === 'ready' || p.state === 'loading') {
+    p.body.replaceChildren(p.state === 'loading' ? h('div', { class: 'pstate' }, h('div', { class: 'spinner' }), h('div', { class: 'sub', text: 'Opening…' })) : '');
+    return;
+  }
+  const box = (title, sub, ...actions) => h('div', { class: 'pstate' }, h('div', { class: 'big', text: title }), h('div', { class: 'sub', text: sub }), actions.length ? h('div', { class: 'acts' }, actions) : null);
+  const action = (label, fn, primary = false) => h('button', { class: primary ? 'primary' : '', text: label, onclick: fn });
+  let node;
+  switch (p.state) {
+    case 'missing':
+      node = box('Open Artifacts is not set up', 'Run ./install.sh in the Orchard folder. It sets up Open Artifacts on this Mac and connects it to Copilot.', action('Check again', () => api.artifacts.restart(), true));
+      break;
+    case 'starting':
+      node = h('div', { class: 'pstate' }, h('div', { class: 'spinner' }), h('div', { class: 'big', text: 'Starting Open Artifacts…' }), h('div', { class: 'sub', text: 'It runs on this Mac only. This takes a few seconds the first time.' }));
+      break;
+    case 'error':
+      node = box('The artifact could not open', p.error || S.oa.error || 'Open Artifacts stopped.', action('Retry', () => { api.artifacts.restart(); setPreviewTarget(p, { artifactId: p.artifactId, home: p.home }); }, true), action('Show log', showOaLog));
+      break;
+    case 'removed':
+      node = box('This artifact was deleted', 'Its folder is gone. Open the library to see the others.', action('Open library', () => setPreviewTarget(p, { home: true }), true));
+      break;
+    default:
+      node = box('No artifacts here yet', 'Ask Copilot for slides, a doc, a design or a dashboard (for example: /open-artifacts deck about our Q3 plan). It opens here as Copilot makes it.', action('Open library', () => setPreviewTarget(p, { home: true }), true));
+  }
+  p.body.replaceChildren(node);
+}
+
+async function setPreviewTarget(p, { artifactId = null, home = false } = {}) {
+  if (!p) return;
+  p.artifactId = home ? null : artifactId;
+  p.home = !!home;
+  p.error = '';
+  const st = S.oa.state;
+  if (st !== 'ready') {
+    p.url = '';
+    p.state = st === 'missing' ? 'missing' : st === 'error' ? 'error' : 'starting';
+    drawPreviewState(p);
+    syncViews();
+    saveSoon();
+    return;
+  }
+  if (!p.home && !p.artifactId) {
+    p.url = '';
+    p.state = 'empty';
+    drawPreviewState(p);
+    syncViews();
+    saveSoon();
+    return;
+  }
+  try {
+    const url = p.home ? await api.artifacts.home() : (await api.artifacts.view(p.artifactId)).url;
+    if (!url) throw new Error('Open Artifacts gave no address for it.');
+    p.url = url;
+    p.state = 'loading';
+  } catch (e) {
+    p.url = '';
+    const gone = !p.home && !S.artifacts.some((a) => a.id === p.artifactId);
+    p.state = gone ? 'removed' : 'error';
+    p.error = String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  }
+  drawPreviewState(p);
+  syncViews();
+  saveSoon();
+}
+
+function reloadPreview(p = focusedPane()) {
+  if (!isPreview(p)) p = previewIn(activeTab());
+  if (!p) return;
+  if (p.url) api.artifacts.command(p.id, 'reload');
+  else setPreviewTarget(p, { artifactId: p.artifactId, home: p.home });
+}
+
+/** Opens a preview next to `from` (a terminal pane), or reuses the tab's preview. */
+function openPreview(from, target, { focus = true } = {}) {
+  const tab = from ? tabOf(from) : activeTab();
+  if (!tab) return null;
+  let p = previewIn(tab);
+  if (p) {
+    if (target.home || target.artifactId !== p.artifactId || p.state !== 'ready') setPreviewTarget(p, target);
+  } else {
+    const src = from && !isPreview(from) ? from : S.panes.get(tab.focus);
+    p = makePane(tab, { kind: 'preview', cwd: src ? src.cwd : '', artifactId: target.artifactId || null, home: !!target.home });
+    tab.zoom = null;
+    tab.tree = L.split(tab.tree, src.id, 'row', p.id);
+    renderTab(tab);
+  }
+  if (focus) requestAnimationFrame(() => focusPaneId(p.id, false));
+  saveSoon();
+  return p;
+}
+
+/** The newest artifact for a pane: made by its Copilot session, else kept in its folder. */
+function artifactFor(p) {
+  if (!p) return null;
+  const mine = p.sessionId ? S.artifacts.filter((a) => a.owner === `copilot:${p.sessionId}`) : [];
+  if (mine.length) return mine[0];
+  const dir = (p.cwd || '').replace(/\/+$/, '') + '/';
+  return S.artifacts.find((a) => a.root && (a.root + '/').startsWith(dir) && dir !== '/') || null;
+}
+
+function togglePreview() {
+  const tab = activeTab();
+  if (!tab) return;
+  const existing = previewIn(tab);
+  if (existing) return closePane(existing, false);
+  const p = focusedPane();
+  const a = artifactFor(p);
+  openPreview(p, { artifactId: a ? a.id : null }, { focus: false });
+}
+
+function openLibrary() {
+  const tab = activeTab();
+  if (!tab) return;
+  openPreview(focusedPane(), { home: true });
+}
+
+let syncQueued = false;
+function syncViews() {
+  if (syncQueued) return;
+  syncQueued = true;
+  requestAnimationFrame(() => {
+    syncQueued = false;
+    const blocked = sheetOpen() || drawerOpen();
+    const tab = activeTab();
+    const list = [];
+    for (const p of S.panes.values()) {
+      if (!isPreview(p)) continue;
+      const t = tabOf(p);
+      const shown = t === tab && (!t.zoom || t.zoom === p.id) && p.el.isConnected;
+      const r = p.body.getBoundingClientRect();
+      list.push({ id: p.id, url: p.url, visible: shown && !blocked && (p.state === 'ready' || p.state === 'loading') && r.width > 0, bounds: { x: r.left, y: r.top, width: r.width, height: r.height } });
+    }
+    placeToasts(list);
+    api.artifacts.sync(list);
+  });
+}
+window.addEventListener('resize', syncViews);
+
+/** Toasts sit top right; when an artifact page is there, they move over the terminals instead. */
+function placeToasts(list) {
+  const box = $('#toasts');
+  const covering = list.filter((v) => v.visible && v.bounds.x + v.bounds.width > window.innerWidth - 400 && v.bounds.y < 220);
+  if (!covering.length) { box.style.right = '16px'; return; }
+  const left = Math.min(...covering.map((v) => v.bounds.x));
+  if (left > 400) { box.style.right = `${window.innerWidth - left + 16}px`; return; }
+  box.style.right = '16px';
+  // No room beside the page: shorten the page from the top while toasts show.
+  const tb = box.getBoundingClientRect();
+  if (box.children.length) for (const v of covering) {
+    const cut = tb.bottom + 8 - v.bounds.y;
+    if (cut > 0 && v.bounds.height - cut > 120) { v.bounds.y += cut; v.bounds.height -= cut; }
+  }
+}
+new MutationObserver(syncViews).observe($('#toasts'), { childList: true });
+
+async function refreshArtifacts() {
+  try {
+    S.artifacts = (await api.artifacts.list()) || [];
+  } catch {
+    S.artifacts = [];
+  }
+  for (const p of S.panes.values()) if (isPreview(p)) drawPreviewState(p);
+}
+
+async function showOaLog() {
+  const st = await api.artifacts.status();
+  sheet((panel) => {
+    panel.append(h('h2', { text: 'Open Artifacts' }),
+      h('div', { class: 'sub', text: `State: ${st.state}${st.version ? ` · version ${st.version}` : ''}. ${st.error || ''}` }),
+      h('pre', { class: 'log', text: st.log || '(nothing logged yet)' }),
+      h('div', { class: 'buttons' }, h('button', { text: 'Copy log', onclick: () => api.clipboard.writeText(st.log || '') }), h('button', { text: 'Restart it', onclick: () => { api.artifacts.restart(); closeSheet(); } }), h('button', { class: 'primary', text: 'Done', onclick: closeSheet })));
+  }, { wide: true });
+}
+
+api.artifacts.onState(async ({ state, error }) => {
+  const was = S.oa.state;
+  S.oa = { state, error };
+  if (state === 'ready') await refreshArtifacts();
+  if (state !== was) {
+    for (const p of S.panes.values()) {
+      if (!isPreview(p)) continue;
+      if (state === 'ready' && ['starting', 'error', 'missing', 'empty'].includes(p.state)) setPreviewTarget(p, { artifactId: p.artifactId, home: p.home });
+      else if (state !== 'ready' && p.state !== 'ready') { p.state = state === 'missing' ? 'missing' : state === 'error' ? 'error' : 'starting'; p.error = error; drawPreviewState(p); syncViews(); }
+    }
+  }
+});
+
+const changeTimers = new Map();
+api.artifacts.onChanged(({ id, removed, artifact }) => {
+  clearTimeout(changeTimers.get(id));
+  changeTimers.set(id, setTimeout(() => { changeTimers.delete(id); artifactChanged(id, removed, artifact); }, 500));
+});
+
+async function artifactChanged(id, removed, artifact) {
+  await refreshArtifacts();
+  const showing = [...S.panes.values()].filter((p) => isPreview(p) && p.artifactId === id);
+  if (removed) {
+    showing.forEach((p) => { p.url = ''; p.state = 'removed'; drawPreviewState(p); });
+    syncViews();
+    return;
+  }
+  artifact = S.artifacts.find((a) => a.id === id) || artifact;
+  for (const p of showing) {
+    p.flashEl.classList.remove('on');
+    void p.flashEl.offsetWidth;
+    p.flashEl.classList.add('on');
+  }
+  if (showing.length || !artifact || !S.settings.autoOpenArtifacts) return;
+  // Open it next to the Copilot that made it, or next to a Copilot working in its folder.
+  const session = /^copilot:(.+)$/.exec(artifact.owner || '');
+  let from = session ? S.panes.get(S.sessionPane.get(session[1])) : null;
+  if (!from && artifact.root) from = [...S.panes.values()].find((q) => isCopilot(q) && q.cwd && (artifact.root + '/').startsWith(q.cwd.replace(/\/+$/, '') + '/'));
+  if (!from) return;
+  const tab = tabOf(from);
+  const existing = previewIn(tab);
+  if (existing && existing.artifactId === id) return;
+  openPreview(from, { artifactId: id }, { focus: false });
+  if (tab !== activeTab()) toast(`${typeName(artifact.type)} opened in “${tabTitle(tab)}”`, artifact.title, [{ label: 'Show', fn: () => focusPaneId(tab.focus) }]);
+}
+
+api.artifacts.onWake(({ artifactId, via }) => {
+  const a = S.artifacts.find((x) => x.id === artifactId);
+  const session = a && /^copilot:(.+)$/.exec(a.owner || '');
+  const p = session ? S.panes.get(S.sessionPane.get(session[1])) : null;
+  if (via === 'live' || via === 'taken') return toast('Comment sent to Copilot', a ? a.title : '', [], 'ok');
+  if (via !== 'inbox') return;
+  if (!p) return toast('Comment saved for Copilot', 'Copilot reads it on its next turn in the session that made this artifact.', []);
+  if (p.agent === 'working') return toast('Comment queued for Copilot', 'Copilot is busy; it reads your comment when this turn ends.', [{ label: 'Go there', fn: () => focusPaneId(p.id) }]);
+  if (S.settings.nudgeOnComments && p.term && p.alive) {
+    p.term.paste(`Read my new comments on the artifact “${a ? a.title : artifactId}” and act on them.`);
+    toast('Comment ready for Copilot', 'A short message is at the Copilot prompt. Press Enter there to hand it over.', [{ label: 'Go there', fn: () => focusPaneId(p.id) }]);
+  } else toast('Comment waiting for Copilot', 'Send Copilot any message and it reads your comment first.', [{ label: 'Go there', fn: () => focusPaneId(p.id) }]);
+});
+
+api.artifacts.onView((e) => {
+  if (e.type === 'download') {
+    if (e.state === 'completed') toast(`Saved ${e.name}`, 'In your Downloads folder.', [{ label: 'Show in Finder', fn: () => api.showFile(e.path) }], 'ok');
+    else toast('The export did not finish', e.name, [], 'warn');
+    return;
+  }
+  const p = S.panes.get(e.paneId);
+  if (!p) return;
+  if (e.type === 'loaded') { if (p.state === 'loading') { p.state = 'ready'; drawPreviewState(p); syncViews(); } }
+  else if (e.type === 'failed') { p.state = 'error'; p.error = `The page did not load: ${e.error}`; p.url = ''; drawPreviewState(p); syncViews(); }
+  else if (e.type === 'title') { p.pageTitle = e.title; drawPreviewState(p); renderChrome(); }
+  else if (e.type === 'focus') focusPaneId(p.id, false);
+  else if (e.type === 'open') { p.url = e.url; p.state = 'loading'; p.home = false; drawPreviewState(p); syncViews(); }
+  else if (e.type === 'cmd') { focusPaneId(p.id, false); run(e.name); }
+});
+
+// ---------- Copilot sessions in panes (told by Orchard's Copilot hook)
+api.copilot.onEvent(({ paneId, event, sessionId }) => {
+  const p = S.panes.get(paneId);
+  if (!p || isPreview(p)) return;
+  if (sessionId && p.sessionId !== sessionId) {
+    if (p.sessionId) S.sessionPane.delete(p.sessionId);
+    p.sessionId = sessionId;
+    S.sessionPane.set(sessionId, paneId);
+  }
+  const tab = tabOf(p);
+  if (event === 'sessionStart') {
+    p.agent = 'idle';
+    const waiting = S.waitingCopilot.get(paneId);
+    if (waiting) { S.waitingCopilot.delete(paneId); setTimeout(waiting, 1500); }
+  } else if (event === 'userPromptSubmitted') {
+    p.agent = 'working';
+  } else if (event === 'agentStop') {
+    const looking = S.windowFocused && tab === activeTab() && tab.focus === p.id;
+    p.agent = looking ? 'idle' : 'done';
+    if (!looking && (!S.windowFocused || tab !== activeTab())) api.notify({ title: `Copilot finished in ${tabTitle(tab)}`, body: 'Its reply is ready.' });
+    setTimeout(() => linkTurnEnded(p), 400);
+  }
+  renderChrome();
+});
+
+function copilotEnded(p) {
+  if (!p || isPreview(p)) return;
+  if (p.sessionId) S.sessionPane.delete(p.sessionId);
+  const had = !!p.sessionId;
+  p.sessionId = null;
+  p.agent = 'idle';
+  if (had) { api.copilot.forget(p.id); endLinksOf(p.id, 'ended'); }
+  renderChrome();
+}
+
+/** Puts text at a Copilot prompt and sends it. */
+function sendToCopilot(p, text) {
+  if (!p || !p.term || !p.alive) return false;
+  p.term.paste(text);
+  setTimeout(() => api.pty.write(p.id, '\r'), 250);
+  p.agent = 'working';
+  renderChrome();
+  return true;
+}
+
+function newCopilotPane(from = focusedPane(), dir = 'row') {
+  const tab = from ? tabOf(from) : activeTab();
+  if (!tab) return null;
+  const src = from && !isPreview(from) ? from : S.panes.get(L.panes(tab.tree).find((id) => !isPreview(S.panes.get(id))));
+  const p = makePane(tab, { cwd: src ? src.cwd : S.home });
+  tab.zoom = null;
+  tab.tree = L.split(tab.tree, (src || from).id, dir, p.id);
+  tab.focus = p.id;
+  renderTab(tab);
+  const start = () => (p.alive ? api.pty.write(p.id, 'copilot\r') : setTimeout(start, 150));
+  setTimeout(start, 300);
+  requestAnimationFrame(() => requestAnimationFrame(() => focusPaneId(p.id)));
+  saveSoon();
+  return p;
+}
+
+// ---------- connected sessions
+function linkLabel(p) {
+  const t = tabOf(p);
+  return `${paneLabel(p)} in “${t ? tabTitle(t) : '?'}”`;
+}
+
+function endLinksOf(paneId, why) {
+  const gone = S.links.filter((k) => k.a === paneId || k.b === paneId);
+  if (!gone.length) return;
+  S.links = S.links.filter((k) => !gone.includes(k));
+  for (const k of gone) {
+    const other = S.panes.get(k.a === paneId ? k.b : k.a);
+    drawLinkPill(other);
+    drawLinkPill(S.panes.get(paneId));
+    if (why !== 'closed' || other) toast('Sessions disconnected', why === 'limit' ? `Stopped after ${k.limit} replies, as set.` : why === 'you' ? 'Each session keeps its own conversation.' : 'One of the Copilot sessions ended.');
+  }
+  renderChrome();
+}
+
+function disconnectAll(p = focusedPane()) {
+  if (!p) return;
+  if (!S.links.some((k) => k.a === p.id || k.b === p.id)) return toast('This pane is not connected', 'Connect it with ⌥⌘L.', [], 'warn');
+  endLinksOf(p.id, 'you');
+}
+
+function drawLinkPill(p) {
+  if (!p || !p.el) return;
+  const old = p.el.querySelector('.linkpill');
+  if (old) old.remove();
+  const k = S.links.find((x) => x.a === p.id || x.b === p.id);
+  if (!k) return;
+  const other = S.panes.get(k.a === p.id ? k.b : k.a);
+  const arrow = k.both ? '⇄' : k.a === p.id ? '→' : '←';
+  p.el.append(h('div', { class: 'linkpill', title: 'Connected session' },
+    h('span', { text: `${arrow} ${other ? linkLabel(other) : 'session'} · ${k.count} of ${k.limit}` }),
+    h('button', { 'aria-label': 'Disconnect', text: '✕', onclick: (e) => { e.stopPropagation(); endLinksOf(p.id, 'you'); } })));
+}
+
+async function linkTurnEnded(p) {
+  for (const k of S.links.slice()) {
+    const outgoing = k.a === p.id || (k.both && k.b === p.id);
+    if (!outgoing) continue;
+    const to = S.panes.get(k.a === p.id ? k.b : k.a);
+    if (!to) { endLinksOf(p.id, 'ended'); continue; }
+    const info = await api.copilot.session(p.id);
+    const reply = (info && info.reply) || lastReply(p);
+    if (!reply) continue;
+    k.count++;
+    const msg = `[Reply from ${linkLabel(p)}]\n\n${reply}`;
+    if (to.agent === 'working') to.inbox.push(msg);
+    else sendToCopilot(to, msg);
+    if (k.count >= k.limit) endLinksOf(p.id, 'limit');
+    else { drawLinkPill(p); drawLinkPill(to); }
+  }
+  flushInbox(p);
+}
+function flushInbox(p) {
+  if (!p.inbox || !p.inbox.length) return false;
+  const msg = p.inbox.shift();
+  return sendToCopilot(p, msg);
+}
+
+async function connectSession(from = focusedPane()) {
+  if (!from || isPreview(from) || !isCopilot(from)) return toast('Start from a Copilot pane', 'Click a pane where Copilot is running, then press ⌥⌘L.', [], 'warn');
+  const info = await api.copilot.session(from.id);
+  const targets = [...S.panes.values()].filter((q) => q.id !== from.id && !isPreview(q) && q.alive && isCopilot(q));
+  const reply = (info && info.reply) || lastReply(from);
+  sheet((panel) => {
+    const choice = { to: targets[0] ? targets[0].id : 'new', what: 'handoff', mode: 'once', both: false };
+    const tokensEl = h('span', { class: 'tok' });
+    const sameFolder = () => { const t = S.panes.get(choice.to); return !t || t.cwd === from.cwd; };
+    const memoryNote = h('div', { class: 'sub' });
+    const update = () => {
+      const t = choice.what === 'conversation' ? info.conversationTokens : Math.ceil(reply.length / 4);
+      tokensEl.textContent = `about ${t.toLocaleString()} tokens`;
+      memoryNote.textContent = choice.what === 'handoff' ? (sameFolder() ? 'Memory is left out: Copilot already gets this project’s memory when it starts.' : 'This project’s memory is added, because the other session works in another folder.') : '';
+    };
+    const radio = (name, value, label, sub, disabled = false) => {
+      const r = h('input', { type: 'radio', name, value, disabled });
+      r.checked = choice[name] === value;
+      r.addEventListener('change', () => { choice[name] = value; update(); });
+      return h('label', { class: `opt${disabled ? ' off' : ''}` }, r, h('span', {}, h('b', { text: label }), sub ? h('small', { text: sub }) : null));
+    };
+    const toSel = h('select', { 'aria-label': 'Connect to' }, targets.map((t) => h('option', { value: t.id, text: linkLabel(t) })), h('option', { value: 'new', text: 'A new Copilot pane, beside this one' }));
+    toSel.value = choice.to;
+    toSel.addEventListener('change', () => { choice.to = toSel.value; update(); });
+    const both = h('input', { type: 'checkbox' });
+    both.addEventListener('change', () => (choice.both = both.checked));
+    const go = async () => {
+      closeSheet();
+      let to = choice.to === 'new' ? null : S.panes.get(choice.to);
+      const memory = choice.what === 'handoff' && (!to || to.cwd !== from.cwd) && choice.to !== 'new' ? await api.memory.context(from.cwd) : null;
+      const text = choice.what === 'conversation'
+        ? `[From ${linkLabel(from)}: our whole conversation so far. Read it and carry on from there.]\n\n${info.conversation}`
+        : [`[Handoff from ${linkLabel(from)}. Carry on from here.]`, memory && memory.ok && memory.text ? `What memory knows about that project:\n${memory.text}` : '', reply ? `Its last reply:\n${reply}` : ''].filter(Boolean).join('\n\n');
+      const begin = (target) => {
+        if (choice.mode === 'stay') {
+          S.links = S.links.filter((k) => !((k.a === from.id && k.b === target.id) || (k.a === target.id && k.b === from.id)));
+          S.links.push({ a: from.id, b: target.id, both: choice.both, limit: S.settings.connectLimit, count: 0 });
+          drawLinkPill(from);
+          drawLinkPill(target);
+        }
+        sendToCopilot(target, text);
+        renderChrome();
+        toast(choice.mode === 'stay' ? 'Sessions connected' : 'Handoff sent', choice.mode === 'stay' ? `Each reply goes across, up to ${S.settings.connectLimit}. ✕ on the pill disconnects.` : `Sent to ${linkLabel(target)}.`, [{ label: 'Go there', fn: () => focusPaneId(target.id) }], 'ok');
+      };
+      if (to) return begin(to);
+      to = newCopilotPane(from);
+      if (!to) return;
+      toast('Starting Copilot in a new pane…', 'The handoff is sent as soon as it is ready.');
+      const timer = setTimeout(() => {
+        if (!S.waitingCopilot.has(to.id)) return;
+        S.waitingCopilot.delete(to.id);
+        toast('Copilot did not start in the new pane', 'Is Orchard’s Copilot hook installed? Run ./install.sh again, then try once more.', [], 'warn');
+      }, 60000);
+      S.waitingCopilot.set(to.id, () => { clearTimeout(timer); begin(to); });
+    };
+    panel.append(
+      h('h2', { text: 'Connect session' }),
+      h('div', { class: 'sub', text: `From ${linkLabel(from)}${info ? '' : ' (started before Orchard’s hook was set up: only its screen can be read)'}` }),
+      h('label', {}, 'To', toSel),
+      h('div', { class: 'group' }, h('div', { class: 'gl', text: 'What it gets' }),
+        radio('what', 'handoff', 'A handoff', 'Its last reply, plus memory when the other session works in another folder.'),
+        radio('what', 'conversation', 'The whole conversation', info && info.hasTranscript ? `${info.turns} messages, newest kept if very long.` : 'Needs a session started in Orchard after install.', !(info && info.hasTranscript))),
+      h('div', { class: 'group' }, h('div', { class: 'gl', text: 'How' }),
+        radio('mode', 'once', 'Send it once', ''),
+        radio('mode', 'stay', 'Stay connected', `Each time it finishes, its reply goes to the other session, up to ${S.settings.connectLimit} replies.`),
+        h('label', { class: 'row' }, both, 'Both ways (replies go back too)')),
+      memoryNote,
+      h('div', { class: 'buttons' }, tokensEl, h('button', { text: 'Cancel', onclick: closeSheet }), h('button', { class: 'primary', text: 'Connect', onclick: go })),
+    );
+    update();
+  });
+}
+
+// ---------- memory drawer
+const D = { tab: 'here', note: null, results: [], query: '' };
+function toggleDrawer(force) {
+  const box = $('#drawer');
+  const open = force === undefined ? !drawerOpen() : force;
+  box.classList.toggle('hidden', !open);
+  syncViews();
+  if (open) drawDrawer();
+  else { const p = focusedPane(); if (p) focusPaneId(p.id); }
+}
+
+async function drawDrawer() {
+  const box = $('#drawer');
+  const p = focusedPane();
+  const cwd = (p && p.cwd) || S.home;
+  const head = h('div', { class: 'dhead' }, h('div', {}, h('div', { class: 'dt', text: 'Memory' }), h('div', { class: 'ds', text: basename(cwd) || cwd })), h('button', { 'aria-label': 'Close', text: '✕', onclick: () => toggleDrawer(false) }));
+  const st = await api.memory.status();
+  if (!st.installed) {
+    box.replaceChildren(head, h('div', { class: 'dempty' }, h('div', { class: 'big', text: 'Memory is off' }), h('div', { class: 'sub', text: 'Install the copilot-memory-kit (ck) to keep decisions, plans and rules across Copilot sessions. Orchard finds it at ~/.copilot/ck/bin/ck.' })));
+    return;
+  }
+  const search = h('input', { type: 'text', placeholder: 'Search memory', 'aria-label': 'Search memory', value: D.query });
+  const body = h('div', { class: 'dbody' });
+  box.replaceChildren(head, h('div', { class: 'dsearch' }, search), body);
+  let timer = null;
+  search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { D.query = search.value; D.note = null; drawDrawerBody(body, cwd); }, 250); });
+  search.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); toggleDrawer(false); } });
+  search.focus();
+  drawDrawerBody(body, cwd);
+}
+
+async function drawDrawerBody(body, cwd) {
+  body.replaceChildren(h('div', { class: 'sub', text: 'Loading…' }));
+  const sect = (title, ...kids) => h('section', {}, h('h3', { text: title }), ...kids);
+  if (D.note) {
+    const r = await api.memory.open(D.note, cwd);
+    body.replaceChildren(h('button', { class: 'back', text: '‹ Back', onclick: () => { D.note = null; drawDrawerBody(body, cwd); } }),
+      h('pre', { class: 'note', text: r.ok ? r.text : r.error }),
+      r.ok ? h('div', { class: 'acts' }, h('button', { text: 'Copy', onclick: () => { api.clipboard.writeText(r.text); toast('Copied', D.note, [], 'ok'); } }), h('button', { text: 'Paste into pane', onclick: () => { const p = focusedPane(); if (p && p.term) { p.term.paste(r.text); toggleDrawer(false); } } })) : null);
+    return;
+  }
+  if (D.query.trim().length >= 2) {
+    const r = await api.memory.search(D.query, cwd);
+    const notes = (r.ok && r.notes) || [];
+    body.replaceChildren(sect(`Results for “${D.query}”`, notes.length ? h('div', { class: 'notes' }, notes.map((n) => h('button', { onclick: () => { D.note = n.title; drawDrawerBody(body, cwd); } }, h('span', { class: `k ${n.kind}`, text: n.kind }), h('span', { class: 'n' }, h('b', { text: n.title }), n.summary ? h('small', { text: n.summary }) : null)))) : h('div', { class: 'sub', text: r.ok ? 'No notes match.' : r.error })));
+    return;
+  }
+  const [ctx, props] = await Promise.all([api.memory.context(cwd), api.memory.proposals()]);
+  const parts = [];
+  if (props.ok && props.items.length) {
+    parts.push(sect(`Rules waiting for your yes (${props.items.length})`, h('div', { class: 'props' }, props.items.map((it) => h('div', { class: 'prop' }, h('span', { text: it.rule }),
+      h('button', { class: 'yes', text: 'Approve', onclick: async () => { const r = await api.memory.decide('approve', it.n); toast(r.ok ? 'Rule added' : 'Could not add it', r.ok ? it.rule : r.error, [], r.ok ? 'ok' : 'warn'); drawDrawerBody(body, cwd); } }),
+      h('button', { text: 'No', onclick: async () => { await api.memory.decide('reject', it.n); drawDrawerBody(body, cwd); } }))))));
+  }
+  const text = ctx.ok ? ctx.text.trim() : '';
+  parts.push(sect('What Copilot gets when it starts here', text ? h('pre', { class: 'note', text }) : h('div', { class: 'sub', text: ctx.ok ? 'Nothing saved for this project yet. Select text in a pane and press ⇧⌘M to save a decision, a plan or a note.' : ctx.error })));
+  if (text) parts.push(h('div', { class: 'sub', text: `About ${Math.ceil(text.length / 4).toLocaleString()} tokens, added once per session.` }));
+  body.replaceChildren(...parts);
+}
+
+// ---------- command palette (⌘K)
+const COMMANDS = [
+  ['New tab', '⌘T', 'newTab'], ['New Copilot pane', '⌥⌘N', 'newCopilot'], ['Split right', '⌘D', 'splitRight'], ['Split down', '⇧⌘D', 'splitDown'],
+  ['Show artifacts', '⌥⌘P', 'togglePreview'], ['Artifact library', '⌥⌘A', 'library'], ['Memory', '⌥⌘M', 'memory'], ['Connect session…', '⌥⌘L', 'connect'], ['Disconnect sessions', '', 'disconnect'],
+  ['Send selection to…', '⌥⌘S', 'sendSelection'], ['Save selection to memory…', '⇧⌘M', 'saveToMemory'], ['Copy last reply', '⇧⌘C', 'copyLastOutput'],
+  ['Zoom pane', '⇧⌘↩', 'zoomPane'], ['Find in pane', '⌘F', 'find'], ['Clear pane', '⇧⌘K', 'clear'], ['Rename tab…', '', 'renameTab'], ['Restart pane', '⌘R', 'restartPane'],
+  ['Close pane', '⌘W', 'closePane'], ['Tab that needs you', '⇧⌘U', 'needsYou'], ['Settings', '⌘,', 'settings'], ['Keyboard shortcuts', '⌘/', 'shortcuts'], ['Open Artifacts log', '', 'oaLog'],
+];
+
+function score(text, q) {
+  const t = text.toLowerCase();
+  const i = t.indexOf(q);
+  if (i >= 0) return 100 - i - (t.length - q.length) * 0.1;
+  let j = 0;
+  for (const c of t) if (c === q[j]) j++;
+  return j === q.length ? 20 - t.length * 0.05 : -1;
+}
+
+async function palette() {
+  if ($('#modal-root .palette')) return closeSheet();
+  const from = focusedPane();
+  await refreshArtifacts();
+  sheet((panel) => {
+    panel.classList.add('palette');
+    const input = h('input', { type: 'text', placeholder: 'Panes, artifacts, memory, commands', 'aria-label': 'Command palette' });
+    const list = h('div', { class: 'list', role: 'listbox' });
+    let items = [];
+    let sel = 0;
+    let memo = [];
+    const paneItems = () => [...S.panes.values()].filter((q) => !isPreview(q) && q !== from).map((q) => ({ group: 'Panes', label: `${paneLabel(q)} — ${tabTitle(tabOf(q))}`, right: q.agent === 'working' ? 'working' : basename(q.cwd), fn: () => focusPaneId(q.id) }));
+    const artItems = () => S.artifacts.map((a) => ({ group: 'Artifacts', label: a.title, right: typeName(a.type), fn: () => openPreview(from, { artifactId: a.id }) }));
+    const cmdItems = () => COMMANDS.map(([label, key, name]) => ({ group: 'Commands', label, right: key, fn: () => run(name) }));
+    const draw = () => {
+      const q = input.value.trim().toLowerCase();
+      if (!q) items = [...artItems().slice(0, 4), ...paneItems().slice(0, 4), ...cmdItems().slice(0, 6)];
+      else {
+        const all = [...paneItems(), ...artItems(), ...cmdItems()].map((it) => ({ ...it, s: score(it.label, q) })).filter((it) => it.s >= 0).sort((a, b) => b.s - a.s).slice(0, 12);
+        items = [...all, ...memo.map((n) => ({ group: 'Memory', label: n.title, right: n.kind, fn: () => { D.note = n.title; D.query = ''; toggleDrawer(true); } }))];
+      }
+      sel = Math.min(sel, Math.max(0, items.length - 1));
+      let group = '';
+      const kids = [];
+      items.forEach((it, i) => {
+        if (it.group !== group) { group = it.group; kids.push(h('div', { class: 'gl', text: q ? group : group === 'Artifacts' ? 'Recent artifacts' : group })); }
+        kids.push(h('button', { class: i === sel ? 'sel' : '', onclick: () => { closeSheet(); it.fn(); } }, h('span', { class: 'l', text: it.label }), h('span', { class: 'r', text: it.right || '' })));
+      });
+      if (!items.length) kids.push(h('div', { class: 'none' }, h('div', { text: `No matches for “${input.value.trim()}”` }), h('div', { class: 'sub', text: q.length < 3 ? 'Type a few more letters to search memory too.' : 'Memory has nothing for it either.' })));
+      list.replaceChildren(...kids);
+      const s = list.querySelector('.sel');
+      if (s) s.scrollIntoView({ block: 'nearest' });
+    };
+    let timer = null;
+    input.addEventListener('input', () => {
+      sel = 0;
+      memo = [];
+      draw();
+      clearTimeout(timer);
+      const q = input.value.trim();
+      if (q.length < 3) return;
+      timer = setTimeout(async () => {
+        const r = await api.memory.search(q, (from && from.cwd) || S.home);
+        if (input.value.trim() !== q) return;
+        memo = (r.ok && r.notes ? r.notes : []).slice(0, 5);
+        draw();
+      }, 250);
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') { sel = Math.min(items.length - 1, sel + 1); draw(); e.preventDefault(); }
+      if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
+      if (e.key === 'Enter' && items[sel]) { e.preventDefault(); const it = items[sel]; closeSheet(); it.fn(); }
+    });
+    panel.append(input, list, h('div', { class: 'foot', text: '↑↓ to move · ↩ to open · esc to close' }));
+    draw();
+  });
+}
+
 // ---------- commands
 function run(name, arg) {
-  if (sheetOpen() && !['shortcuts', 'settings'].includes(name)) return;
+  if (sheetOpen() && !['shortcuts', 'settings', 'palette'].includes(name)) return;
   const p = focusedPane();
   const t = activeTab();
   switch (name) {
@@ -665,18 +1330,27 @@ function run(name, arg) {
     case 'splitDown': return split('column');
     case 'closePane': return closePane();
     case 'closeTab': return closeTab();
-    case 'restartPane': if (p && !p.alive) { p.term.reset(); spawn(p); } return;
+    case 'restartPane': if (isPreview(p)) reloadPreview(p); else if (p && !p.alive) { p.term.reset(); spawn(p); } return;
     case 'renameTab': return renameTab();
     case 'copy': return copySelection();
     case 'copyLastOutput': if (p && p.term) { const r = lastReply(p); if (r) { api.clipboard.writeText(r); toast('Copied the last reply', `${r.split('\n').length} lines`, [], 'ok'); } } return;
     case 'paste': return pasteInto();
-    case 'selectAll': return p && p.term && p.term.selectAll();
+    case 'selectAll': if (isPreview(p)) return api.artifacts.command(p.id, 'selectAll'); return p && p.term && p.term.selectAll();
     case 'sendSelection': if (p && p.term && p.term.hasSelection()) pickTarget(p, p.term.getSelection()); else toast('Select some text first', 'Then press ⌥⌘S to send it to another pane.', [], 'warn'); return;
     case 'saveToMemory': return saveToMemory();
     case 'find': return openFind();
     case 'findNext': { const b = p && p.el.querySelector('.findbar input'); if (b) p.search.findNext(b.value, { decorations: FIND_DECORATIONS }); else openFind(); return; }
     case 'findPrev': { const b = p && p.el.querySelector('.findbar input'); if (b) p.search.findPrevious(b.value, { decorations: FIND_DECORATIONS }); return; }
     case 'clear': return p && p.term && p.term.clear();
+    case 'palette': return palette();
+    case 'togglePreview': return togglePreview();
+    case 'library': return openLibrary();
+    case 'reloadPreview': return reloadPreview();
+    case 'memory': return toggleDrawer();
+    case 'connect': return connectSession();
+    case 'disconnect': return disconnectAll();
+    case 'newCopilot': return newCopilotPane();
+    case 'oaLog': return showOaLog();
     case 'zoomPane': return zoomPane();
     case 'nextPane': if (t) focusPaneId(L.cycle(t.tree, t.focus, 1)); return;
     case 'prevPane': if (t) focusPaneId(L.cycle(t.tree, t.focus, -1)); return;
@@ -704,6 +1378,7 @@ api.pty.onExit((id, code) => {
   if (!p) return;
   p.alive = false;
   p.exitCode = code;
+  copilotEnded(p);
   if (p.term) p.term.write(`\r\n\x1b[90m[Process completed${code ? ` with exit code ${code}` : ''}] ⌘R restart · ⌘W close pane\x1b[0m\r\n`);
   const t = tabOf(p);
   if (t && code) t.error = true;
@@ -725,5 +1400,8 @@ window.addEventListener('beforeunload', saveNow);
   applySettings(settings);
   if (!restore(layout)) newTab({ cwd: info.home });
   renderChrome();
-  window.__orchard = { S, run, L }; // for Orchard's own UI tests
+  const st = await api.artifacts.status();
+  S.oa = { state: st.state, error: st.error };
+  if (st.state === 'ready') await refreshArtifacts();
+  window.__orchard = { S, run, L, openPreview, setPreviewTarget, connectSession, sendToCopilot, palette, toggleDrawer }; // for Orchard's own UI tests
 })();

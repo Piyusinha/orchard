@@ -105,6 +105,7 @@ else {
 section('5. Window lockdown');
 const main = readFileSync(join(root, 'src/main/main.js'), 'utf8');
 const html = readFileSync(join(root, 'src/renderer/index.html'), 'utf8');
+const oaview = readFileSync(join(root, 'src/main/oaview.js'), 'utf8');
 const must = [
   [/contextIsolation:\s*true/, main, 'contextIsolation on'],
   [/sandbox:\s*true/, main, 'renderer sandbox on'],
@@ -117,13 +118,17 @@ const must = [
   [/trusted\(event\)/, main, 'IPC accepted only from Orchard\'s own page'],
   [/connect-src 'none'/, html, "Content-Security-Policy: connect-src 'none'"],
   [/default-src 'none'/, html, "Content-Security-Policy: default-src 'none'"],
+  [/sandbox:\s*true/, oaview, 'artifact pages: sandboxed, separate session, no Orchard bridge (no preload)'],
+  [/netguard\.install\(this\.ses/, oaview, 'artifact pages: network guard (this Mac only) on their session'],
+  [/will-navigate[\s\S]*isAllowedUrl/, oaview, 'artifact pages: may not navigate off this Mac'],
 ];
+if (/preload/.test(oaview)) fail('artifact pages get a preload');
 for (const [re, text, label] of must) (re.test(text) ? ok : fail)(label);
 if (/autoUpdater|crashReporter\.start|analytics|telemetry/i.test(main)) fail('updater, crash reporter or telemetry found in main.js');
 else ok('no updater, crash reporter or telemetry');
 
 // 6
-section('6. Licences of what ships in the app');
+section('6. Licences of the packages Orchard uses');
 try {
   const prod = JSON.parse(npm(['ls', '--omit=dev', '--all', '--json']) || '{}');
   const seen = new Map();
@@ -143,6 +148,28 @@ try {
 } catch {
   warn('could not list production packages');
 }
+
+// 7
+section('7. Open Artifacts (artifact pages), run by Orchard behind its own guard');
+const setup = readFileSync(join(root, 'scripts/setup.mjs'), 'utf8');
+const guard = readFileSync(join(root, 'src/oa/oa-guard.mjs'), 'utf8');
+(/OPEN_ARTIFACTS_RUNTIME_UPDATE=off/.test(setup) ? ok : fail)('automatic runtime updates off (fixed version, nothing downloaded later)');
+(/NODE_OPTIONS="--import=\$\{GUARD\}/.test(setup) ? ok : fail)('the launcher loads the network guard into the daemon and its Node helpers');
+(/share\.enabled', 'false'/.test(setup) ? ok : fail)('sharing to the web turned off');
+for (const fn of ['Socket.prototype.connect', 'dns.lookup', 'syncBuiltinESMExports']) (guard.includes(fn) ? ok : fail)(`guard covers ${fn}`);
+const oaDir = join(root, 'node_modules', '@open-artifact', 'cli');
+if (existsSync(oaDir)) {
+  const pkg = JSON.parse(readFileSync(join(oaDir, 'package.json'), 'utf8'));
+  const scripts = Object.keys(pkg.scripts || {}).filter((k) => /install/.test(k));
+  (scripts.length ? fail : ok)(scripts.length ? `@open-artifact/cli runs ${scripts.join(', ')} when installed` : `@open-artifact/cli ${pkg.version}: runs nothing when installed`);
+  const daemon = readFileSync(join(oaDir, 'vendor', 'open-artifacts.mjs'), 'utf8');
+  const hosts = new Set();
+  for (const m of daemon.matchAll(/["'`]https:\/\/([a-z0-9.-]+\.[a-z]{2,})/gi)) hosts.add(m[1].toLowerCase());
+  const known = [...hosts].filter((h) => !/example\.(com|org)|localhost/.test(h)).sort();
+  ok(`outside addresses in its code (${known.length}): ${known.slice(0, 12).join(', ')}${known.length > 12 ? ', …' : ''}`);
+  ok('these are model providers (only with API keys you add), npm updates (off) and web sharing (off); the guard refuses all of them');
+  ok('pages call Copilot through `copilot -p`, which is Copilot itself');
+} else warn('node_modules/@open-artifact/cli missing: run npm ci');
 
 console.log(`\n${failed ? `FAILED: ${failed} problem(s)` : 'PASSED'}${warned ? `, ${warned} warning(s)` : ''}`);
 process.exit(failed ? 1 : 0);

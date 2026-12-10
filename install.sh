@@ -37,6 +37,7 @@ if [ "$MODE" = "uninstall" ]; then
   for d in "$HOME/Applications" "/Applications"; do
     if [ -d "$d/Orchard.app" ]; then rm -rf "$d/Orchard.app" && echo "Removed $d/Orchard.app"; fi
   done
+  [ -f "$(dirname "$0")/scripts/setup.mjs" ] && command -v node >/dev/null 2>&1 && node "$(dirname "$0")/scripts/setup.mjs" --uninstall || true
   if [ "$PURGE" = 1 ]; then
     rm -rf "$HOME/Library/Application Support/Orchard" "$HOME/Library/Caches/Orchard"
     echo "Removed Orchard's settings, saved tabs and pasted pictures."
@@ -102,23 +103,26 @@ echo "${G}Everything needed is here.${N}"
 
 step() { echo; echo "${B}$1${N}"; }
 
-step "1/6  Installing packages (downloads from npm and the Electron release on GitHub)"
+step "1/7  Installing packages (downloads from npm and the Electron release on GitHub)"
 npm ci --no-audit --no-fund
 
-step "2/6  Building the terminal driver for Orchard's Electron"
+step "2/7  Building the terminal driver for Orchard's Electron"
 npx --no-install electron-rebuild -f -w node-pty
 
-step "3/6  Building the window code"
+step "3/7  Building the window code"
 npm run build
 
-step "4/6  Running the tests"
+step "4/7  Running the tests"
 npm test
 
-step "5/6  Security scan"
+step "5/7  Security scan"
 npm run scan
 
-step "6/6  Making Orchard.app"
+step "6/7  Making Orchard.app"
 app_path="$(node scripts/package.mjs | tail -1)"
+
+step "7/7  Setting up artifact pages, memory and the Copilot hooks (in your home folder only)"
+node scripts/setup.mjs
 if [ "$OS" != "Darwin" ]; then echo "Built: $app_path (Linux test build, not installed)"; exit 0; fi
 mkdir -p "$DEST"
 if [ -d "$DEST/Orchard.app" ]; then

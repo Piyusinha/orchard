@@ -21,3 +21,12 @@ test('save calls ck add with the type, title and text, in the pane folder', asyn
   const s = await memory.status();
   assert.strictEqual(s.installed, true);
 });
+
+test('ck search lines become notes', () => {
+  const { parseNoteLines } = require('../src/main/memory.js');
+  const out = '1. [decision] Use Kotlin Flow (player) (android, 2026-12-10) - decided in review\n   links: a\n2. [plan, superseded] Old plan (general, n/a)\n\nOpen one: ck open "<title>"';
+  assert.deepStrictEqual(parseNoteLines(out), [
+    { kind: 'decision', title: 'Use Kotlin Flow (player)', project: 'android', updated: '2026-12-10', summary: 'decided in review' },
+    { kind: 'plan', title: 'Old plan', project: 'general', updated: 'n/a', summary: '' },
+  ]);
+});

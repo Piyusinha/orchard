@@ -5,6 +5,9 @@
 // does not touch them.
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+// Open Artifacts shows each page type from its own name under localhost (for example
+// deck.frame.localhost), which the Mac answers itself: it never leaves this computer.
+const isLocalHost = (host) => LOCAL_HOSTS.has(host) || /^([a-z0-9_-]+\.)+localhost$/i.test(host);
 const ALWAYS_OK = new Set(['file:', 'data:', 'blob:', 'devtools:', 'chrome-devtools:']);
 const NET = new Set(['http:', 'https:', 'ws:', 'wss:']);
 
@@ -16,12 +19,13 @@ function isAllowedUrl(url) {
     return false;
   }
   if (ALWAYS_OK.has(u.protocol)) return true;
-  if (NET.has(u.protocol)) return LOCAL_HOSTS.has(u.hostname);
+  if (NET.has(u.protocol)) return isLocalHost(u.hostname);
   return false;
 }
 
 /** Install the guard on an Electron session. `log(url)` hears every blocked request. */
-function install(session, log = () => {}) {
+function install(session, log = () => {}, { allow = [] } = {}) {
+  const allowed = new Set(allow);
   session.webRequest.onBeforeRequest((details, callback) => {
     if (isAllowedUrl(details.url)) return callback({});
     log(details.url);
@@ -29,8 +33,9 @@ function install(session, log = () => {}) {
   });
   // No permission is ever granted to page content: no camera, mic, location, notifications
   // from pages, USB, HID, clipboard reads. Orchard uses the clipboard from its main process.
-  session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-  session.setPermissionCheckHandler(() => false);
+  // Artifact pages may write to the clipboard (their Copy buttons) and go full screen; nothing else.
+  session.setPermissionRequestHandler((_wc, permission, callback) => callback(allowed.has(permission)));
+  session.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
   if (typeof session.setSpellCheckerEnabled === 'function') session.setSpellCheckerEnabled(false);
   if (typeof session.setSpellCheckerDictionaryDownloadURL === 'function') {
     session.setSpellCheckerDictionaryDownloadURL('http://127.0.0.1:9/'); // never fetch dictionaries
@@ -65,4 +70,4 @@ function isSafeExternal(url) {
   }
 }
 
-module.exports = { isAllowedUrl, install, quietChromium, QUIET_SWITCHES, isSafeExternal };
+module.exports = { isLocalHost, isAllowedUrl, install, quietChromium, QUIET_SWITCHES, isSafeExternal };

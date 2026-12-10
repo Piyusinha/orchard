@@ -49,4 +49,54 @@ async function save({ title, kind, text, cwd }) {
   return run(args, cwd);
 }
 
-module.exports = { ckPath, status, save, KINDS };
+/** The briefing Copilot gets for a folder: rules, recent decisions and plans, last handoff. */
+async function context(cwd) {
+  const r = await run(['context', '--cwd', cwd || os.homedir()], cwd);
+  return r.ok ? { ok: true, text: r.out } : r;
+}
+
+/** Notes that match words. Returns [{ title, kind, line }]. */
+async function search(query, cwd) {
+  const q = String(query || '').trim().slice(0, 200);
+  if (q.length < 2) return { ok: true, notes: [] };
+  const r = await run(['search', ...q.split(/\s+/), '-k', '8'], cwd);
+  if (!r.ok) return r;
+  return { ok: true, notes: parseNoteLines(r.out) };
+}
+
+/** ck search lines: "1. [decision] Title (project, 2026-12-01) - summary" -> notes. */
+function parseNoteLines(out) {
+  const notes = [];
+  for (const line of String(out).split('\n')) {
+    const m = /^\s*\d+\.\s+\[([\w, ]+)\]\s+(.+?)\s+\(([^,()]+), (\d{4}-\d\d-\d\d|n\/a)\)(?: - (.*))?$/.exec(line);
+    if (m) notes.push({ kind: m[1].split(',')[0], title: m[2].trim(), project: m[3], updated: m[4], summary: (m[5] || '').trim() });
+  }
+  return notes;
+}
+
+async function open(title, cwd) {
+  const r = await run(['open', String(title || '').slice(0, 200), '--max-chars', '4000'], cwd);
+  return r.ok ? { ok: true, text: r.out } : r;
+}
+
+/** Proposed rules waiting for you: [{ n, rule }]. */
+async function proposals() {
+  const r = await run(['learn', 'show'], os.homedir());
+  if (!r.ok) return r;
+  const items = [];
+  let inProposals = false;
+  for (const line of r.out.split('\n')) {
+    if (/^\s*Proposals/i.test(line)) { inProposals = true; continue; }
+    if (/^\s*(Rules|Watching|Active)/i.test(line)) inProposals = false;
+    const m = inProposals && /^\s*(\d+)\.\s+(.+?)(?:\s+\[[^\]]*\])?\s*$/.exec(line);
+    if (m) items.push({ n: Number(m[1]), rule: m[2] });
+  }
+  return { ok: true, items, text: r.out };
+}
+
+async function decide(action, n) {
+  if (!['approve', 'reject'].includes(action) || !Number.isInteger(n) || n < 1) return { ok: false, error: 'bad request' };
+  return run(['learn', action, String(n)], os.homedir());
+}
+
+module.exports = { ckPath, status, save, context, search, open, proposals, decide, parseNoteLines, KINDS };

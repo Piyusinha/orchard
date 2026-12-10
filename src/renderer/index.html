@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<!-- Orchard's window loads nothing from the internet. The only network it may reach is this
-     Mac (127.0.0.1), for the local artifact pages that come in a later version. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'">
+<!-- Orchard's window loads nothing from the internet and makes no network requests at all.
+     Artifact pages are shown in separate views that may reach only this Mac (see oaview.js). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Orchard</title>
 <link rel="stylesheet" href="../../dist/xterm.css">
 <link rel="stylesheet" href="styles.css">
@@ -20,6 +20,7 @@
   </header>
   <nav id="tabbar" role="tablist" aria-label="Tabs"></nav>
   <main id="tabs"></main>
+  <aside id="drawer" class="hidden" aria-label="Memory"></aside>
   <div id="toasts" aria-live="polite"></div>
   <div id="modal-root"></div>
 </div>
