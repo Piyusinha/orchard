@@ -61,12 +61,20 @@ const focusedPane = () => {
 const basename = (p) => (p ? p.replace(/\/+$/, '').split('/').pop() || '/' : '');
 const isPreview = (p) => p && p.kind === 'preview';
 const isCopilot = (p) => !isPreview(p) && (p.proc === 'copilot' || !!p.sessionId || /copilot/i.test(p.title || ''));
-const paneLabel = (p) => (isPreview(p) ? (p.home ? 'Artifact library' : p.pageTitle || 'artifact') : isCopilot(p) ? 'copilot' : p.proc && !SHELLS.has(p.proc) ? p.proc : basename(p.cwd) || 'shell');
+const isHome = (dir) => !dir || dir.replace(/\/+$/, '') === S.home.replace(/\/+$/, '');
+/** A folder as you would say it: "Home" for your home folder, else its own name. */
+const folderName = (dir) => (isHome(dir) ? 'Home' : basename(dir));
+/** A folder path with your home folder shortened to ~. */
+const prettyPath = (dir) => (!dir ? '~' : isHome(dir) ? '~' : dir.startsWith(S.home + '/') ? '~' + dir.slice(S.home.length) : dir);
+/** What a pane is doing, in plain words: Copilot, Shell, an artifact, or the program's name. */
+const activity = (p) => (!p ? '' : isPreview(p) ? (p.home ? 'Artifact library' : `Artifact: ${p.pageTitle || 'page'}`) : isCopilot(p) ? 'Copilot' : p.proc && !SHELLS.has(p.proc) ? p.proc : 'Shell');
+const paneLabel = (p) => (isPreview(p) ? (p.home ? 'Artifact library' : p.pageTitle || 'artifact') : isCopilot(p) ? `Copilot in ${folderName(p.cwd)}` : p.proc && !SHELLS.has(p.proc) ? `${p.proc} in ${folderName(p.cwd)}` : `Shell in ${folderName(p.cwd)}`);
 const tabOf = (p) => S.tabs.find((t) => t.id === p.tabId);
 const tabTitle = (t) => {
   if (t.customTitle) return t.customTitle;
   const p = S.panes.get(t.focus);
-  return (p && basename(p.cwd)) || 'shell';
+  const term = p && isPreview(p) ? L.panes(t.tree).map((id) => S.panes.get(id)).find((q) => q && !isPreview(q)) : p;
+  return folderName(term && term.cwd);
 };
 
 // ---------- toasts and sheets
@@ -101,12 +109,19 @@ function closeSheet() {
 const sheetOpen = () => !!$('#modal-root').firstChild;
 
 // ---------- panes
-function makePane(tab, { cwd = '', copilot = false, kind = 'term', artifactId = null, home = false } = {}) {
+function makePane(tab, { cwd = '', copilot = false, startCommand = '', kind = 'term', artifactId = null, home = false, collapsed = false, auto = false } = {}) {
   const id = newId('p');
-  if (kind === 'preview') return makePreviewPane(tab, id, { cwd, artifactId, home });
+  if (kind === 'preview') return makePreviewPane(tab, id, { cwd, artifactId, home, collapsed });
   const host = h('div', { class: 'host' });
-  const el = h('div', { class: 'pane', 'data-pane': id }, host);
-  const p = { id, kind: 'term', tabId: tab.id, el, host, term: null, fit: null, search: null, alive: false, opened: false, cwd, proc: '', title: '', resumeCopilot: copilot, exitCode: null, needs: false, sessionId: null, agent: 'idle', inbox: [] };
+  const stripTitle = h('span', { class: 'vt' });
+  const strip = h('button', { class: 'pstrip', title: 'Show this pane', 'aria-label': 'Show this pane', onclick: (e) => { e.stopPropagation(); setCollapsed(S.panes.get(id), false); } }, h('span', { class: 'si', text: '›_' }), stripTitle);
+  const ctl = (label, text, fn) => h('button', { 'aria-label': label, title: label, text, onmousedown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); fn(S.panes.get(id)); } });
+  const controls = h('div', { class: 'pctl' },
+    ctl('Collapse this pane to a strip (click the strip to bring it back)', '–', (q) => setCollapsed(q, true)),
+    ctl('Close this pane ⌘W', '✕', (q) => closePane(q)));
+  const el = h('div', { class: 'pane', 'data-pane': id }, host, strip, controls);
+  const p = { id, kind: 'term', tabId: tab.id, el, host, stripTitle, collapsed: false, autoCollapsed: false, term: null, fit: null, search: null, alive: false, opened: false, cwd, proc: '', title: '', resumeCopilot: copilot, startCommand, exitCode: null, needs: false, sessionId: null, agent: 'idle', inbox: [] };
+  if (collapsed) { p.collapsed = true; p.autoCollapsed = !!auto; el.classList.add('collapsed'); }
   S.panes.set(id, p);
   el.addEventListener('mousedown', () => focusPaneId(id, false), true);
   el.addEventListener('contextmenu', (e) => { e.preventDefault(); contextMenu(p); });
@@ -175,6 +190,10 @@ async function spawn(p) {
   if (p.resumeCopilot && S.settings.resumeCopilot) {
     p.resumeCopilot = false;
     setTimeout(() => api.pty.write(p.id, 'copilot --continue\r'), 700);
+  } else if (p.startCommand) {
+    const c = p.startCommand;
+    p.startCommand = '';
+    setTimeout(() => api.pty.write(p.id, `${c}\r`), 500);
   }
   refreshInfo(p);
 }
@@ -193,6 +212,7 @@ function fitNow(p) {
 }
 
 function disposePane(p) {
+  if (isPreview(p)) restoreAutoCollapsed(tabOf(p));
   if (!isPreview(p)) {
     api.pty.kill(p.id);
     api.copilot.forget(p.id);
@@ -205,11 +225,14 @@ function disposePane(p) {
 }
 
 // ---------- tabs and layout
-function newTab({ cwd, focus = true } = {}) {
+/** A new tab. It opens in `cwd`, else per Settings (the focused pane's folder or home), and runs
+ *  Copilot when asked, else the command set in Settings › New tabs. */
+function newTab({ cwd, focus = true, copilot = false, command } = {}) {
   const tab = { id: newId('t'), view: h('div', { class: 'tabview hidden' }), tree: null, focus: null, zoom: null, customTitle: '', needs: false, error: false };
   $('#tabs').append(tab.view);
-  const base = cwd || (focusedPane() && focusedPane().cwd) || S.home;
-  const p = makePane(tab, { cwd: base });
+  const here = focusedPane() && !isPreview(focusedPane()) ? focusedPane().cwd : '';
+  const base = cwd || (S.settings.newTabFolder === 'home' ? S.home : here) || S.home;
+  const p = makePane(tab, { cwd: base, startCommand: copilot ? 'copilot' : command !== undefined ? command : S.settings.newTabCommand || '' });
   tab.tree = L.pane(p.id);
   tab.focus = p.id;
   S.tabs.push(tab);
@@ -230,7 +253,13 @@ function selectTab(i) {
   saveSoon();
 }
 
-function buildNode(tab, node, path) {
+/** Whether every pane under `node` is collapsed. */
+function allCollapsed(node) {
+  if (node.type === 'pane') { const p = S.panes.get(node.id); return !!(p && p.collapsed); }
+  return node.children.every(allCollapsed);
+}
+
+function buildNode(tab, node, path, groupDir = '') {
   if (node.type === 'pane') return S.panes.get(node.id).el;
   const wrap = h('div', { class: `split ${node.dir}` });
   node.children.forEach((child, i) => {
@@ -239,8 +268,16 @@ function buildNode(tab, node, path) {
       div.addEventListener('mousedown', (e) => startDrag(e, tab, node, path, i, wrap));
       wrap.append(div);
     }
-    const slot = h('div', { class: 'slot' }, buildNode(tab, child, [...path, i]));
-    slot.style.flex = `${node.sizes[i]} 1 0`;
+    const childGroup = child.type === 'split' && allCollapsed(child) ? node.dir : groupDir;
+    const slot = h('div', { class: 'slot' }, buildNode(tab, child, [...path, i], childGroup));
+    const leaf = child.type === 'pane' && S.panes.get(child.id);
+    // Strips stand upright across a row and lie flat in a column. Inside a group that is all strips, laid in a
+    // row, they stand upright side by side.
+    if (leaf) leaf.el.dataset.dir = groupDir || node.dir;
+    // A pane or a whole group whose panes are all collapsed takes only a strip's room. Shares are scaled up:
+    // flex-grow values that add up to less than 1 would leave part of the row empty.
+    const folded = allCollapsed(child);
+    slot.style.flex = groupDir ? '1 1 0' : folded ? (node.dir === 'row' ? '0 0 38px' : '0 0 30px') : `${node.sizes[i] * 1000} 1 0`;
     wrap.append(slot);
   });
   return wrap;
@@ -252,9 +289,14 @@ function renderTab(tab) {
   if (tab.zoom) {
     tab.view.append(h('div', { class: 'pill', style: 'top: 10px; right: 14px', text: `Zoomed · ${L.panes(tab.tree).length - 1} other pane(s) hidden · ⇧⌘↩ to restore` }));
   }
+  tab.view.classList.toggle('multi', L.panes(tab.tree).length > 1 && !tab.zoom);
   const visible = tab.zoom ? [tab.zoom] : L.panes(tab.tree);
-  if (S.tabs[S.active] === tab) requestAnimationFrame(() => visible.forEach((id) => { const q = S.panes.get(id); if (!isPreview(q)) openTerminal(q); }));
-  for (const id of L.panes(tab.tree)) drawLinkPill(S.panes.get(id));
+  if (S.tabs[S.active] === tab) requestAnimationFrame(() => visible.forEach((id) => { const q = S.panes.get(id); if (q && !isPreview(q)) openTerminal(q); }));
+  for (const id of L.panes(tab.tree)) {
+    const q = S.panes.get(id);
+    drawLinkPill(q);
+    if (q && q.collapsed && !isPreview(q)) q.stripTitle.textContent = paneLabel(q);
+  }
   applyDim(tab);
   syncViews();
 }
@@ -276,7 +318,7 @@ function startDrag(e, tab, node, path, i, wrap) {
     tab.tree = L.resize(tab.tree, path, sizes);
     node.sizes = sizes; // keep this closure's node in step for the next move
     const slots = [...wrap.children].filter((c) => c.classList.contains('slot'));
-    slots.forEach((s, j) => (s.style.flex = `${sizes[j]} 1 0`));
+    slots.forEach((s, j) => { if (!s.style.flex.startsWith('0 0')) s.style.flex = `${sizes[j] * 1000} 1 0`; });
   };
   const up = () => {
     window.removeEventListener('mousemove', move);
@@ -308,6 +350,8 @@ function focusPaneId(id, moveKeyboard = true) {
   }
   const changed = tab.focus !== id;
   tab.focus = id;
+  if (!isPreview(p)) tab.lastTerm = id;
+  if (p.collapsed && moveKeyboard) return setCollapsed(p, false);
   if (p.needs) {
     p.needs = false;
     tab.needs = L.panes(tab.tree).some((pid) => S.panes.get(pid).needs);
@@ -367,8 +411,10 @@ async function closeTab(tab = activeTab(), ask = true) {
   const i = S.tabs.indexOf(tab);
   S.tabs.splice(i, 1);
   if (!S.tabs.length) {
+    S.active = -1;
+    renderChrome();
+    syncViews();
     saveNow();
-    window.close();
     return;
   }
   selectTab(Math.min(i, S.tabs.length - 1));
@@ -437,7 +483,7 @@ function lastReply(p) {
 function otherPanes(p) {
   return [...S.panes.values()].filter((q) => q.id !== p.id && q.alive).map((q) => {
     const t = tabOf(q);
-    return { id: q.id, label: `${paneLabel(q)} — ${t === tabOf(p) ? 'this tab' : tabTitle(t)}` };
+    return { id: q.id, label: t === tabOf(p) ? `${paneLabel(q)} (this tab)` : `${paneLabel(q)} (tab “${tabTitle(t)}”)` };
   });
 }
 
@@ -465,29 +511,47 @@ function pickTarget(p, text) {
   });
 }
 
-function saveToMemory(p = focusedPane()) {
-  if (isPreview(p)) return toast('Select text in a terminal pane', 'Save to memory works on terminal text.', [], 'warn');
+/** Save a note to memory: the selected text, or (with nothing selected) Copilot's last reply.
+ *  Inside Copilot the mouse belongs to Copilot, so a selection needs ⌥ while dragging. */
+async function saveToMemory(p = focusedPane()) {
+  if (isPreview(p)) p = S.panes.get(L.panes(activeTab().tree).find((id) => !isPreview(S.panes.get(id))));
   if (!p || !p.term) return;
-  const text = p.term.getSelection() || '';
-  if (!text.trim()) return toast('Select some text first', 'Then press ⇧⌘M to save it to memory.', [], 'warn');
-  const firstLine = text.trim().split('\n')[0].replace(/^[●❯>$%#\s]+/, '').slice(0, 80);
+  const st = await api.memory.status();
+  if (!st.installed) return toast('Memory is not set up', 'Install the copilot-memory-kit (ck), then try again.', [], 'warn');
+  const selected = (p.term.getSelection() || '').trim();
+  let text = selected;
+  let from = 'the text you selected';
+  if (!text && isCopilot(p)) {
+    const info = await api.copilot.session(p.id).catch(() => null);
+    text = ((info && info.reply) || lastReply(p) || '').trim();
+    from = 'Copilot’s last reply';
+  }
+  if (!text) from = '';
+  const firstLine = (text.split('\n').find((l) => l.trim()) || '').replace(/^[●❯>$%#\s]+/, '').replace(/[*_`#]/g, '').slice(0, 80);
   sheet((panel) => {
-    const title = h('input', { type: 'text', value: firstLine, 'aria-label': 'Title' });
-    const kind = h('select', { 'aria-label': 'Kind' }, ['decision', 'note', 'plan', 'person'].map((k) => h('option', { value: k, text: k[0].toUpperCase() + k.slice(1) })));
+    const title = h('input', { type: 'text', value: firstLine, placeholder: 'What should Copilot remember?', 'aria-label': 'Title' });
+    const kind = h('select', { 'aria-label': 'Kind' }, [['decision', 'Decision: something we chose'], ['note', 'Note: a fact worth keeping'], ['plan', 'Plan: what we will do'], ['person', 'Person: who someone is']].map(([k, t]) => h('option', { value: k, text: t })));
+    const body = h('textarea', { rows: '6', placeholder: 'Details (optional)', 'aria-label': 'Details' });
+    body.value = text.slice(0, 4000);
     const save = async () => {
+      if (!title.value.trim()) { title.focus(); return toast('A title is needed', 'One line that says what to remember.', [], 'warn'); }
       closeSheet();
-      const r = await api.memory.save({ title: title.value, kind: kind.value, text, cwd: p.cwd });
-      if (r && r.ok) toast('Saved to memory', r.out || title.value, [], 'ok');
+      const r = await api.memory.save({ title: title.value, kind: kind.value, text: body.value, cwd: p.cwd });
+      if (r && r.ok) toast('Saved to memory', `${title.value.trim()} · Copilot sees it in new sessions in ${folderName(p.cwd)}.`, [{ label: 'Show memory', fn: () => toggleDrawer(true) }], 'ok');
       else toast('Could not save to memory', (r && r.error) || 'Unknown error', [], 'warn');
     };
     panel.append(
       h('h2', { text: 'Save to memory' }),
+      h('div', { class: 'sub', text: from ? `Filled in from ${from}. Edit anything before saving.` : 'Nothing was selected. Write the note yourself, or select text first (inside Copilot, hold ⌥ while dragging).' }),
       h('label', {}, 'Title', title),
       h('label', {}, 'Kind', kind),
-      h('div', { class: 'sub', text: `Saved by ck in the project of ${p.cwd || 'this folder'}. The selected text is kept with it.` }),
-      h('div', { class: 'buttons' }, h('button', { text: 'Cancel', onclick: closeSheet }), h('button', { class: 'primary', text: 'Save', onclick: save })),
+      h('label', {}, 'Details', body),
+      h('div', { class: 'sub', text: `Saved by ck for the project in ${prettyPath(p.cwd)}.` }),
+      h('div', { class: 'buttons' }, h('span', { class: 'tok', text: '⌘↩ to save' }), h('button', { text: 'Cancel', onclick: closeSheet }), h('button', { class: 'primary', text: 'Save', onclick: save })),
     );
-    panel.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+    panel.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.target !== body)) { e.preventDefault(); save(); }
+    });
   });
 }
 
@@ -495,7 +559,7 @@ async function contextMenu(p) {
   if (isPreview(p)) return;
   focusPaneId(p.id);
   const tab = tabOf(p);
-  const r = await api.menu.context({ hasSelection: !!(p.term && p.term.hasSelection()), targets: otherPanes(p), zoomed: !!tab.zoom });
+  const r = await api.menu.context({ hasSelection: !!(p.term && p.term.hasSelection()), copilot: isCopilot(p), targets: otherPanes(p), zoomed: !!tab.zoom });
   if (!r) return;
   if (r.action === 'sendTo') return sendTo(p, r.target, p.term.getSelection());
   run(r.action);
@@ -551,17 +615,94 @@ function renderChrome() {
     const working = agents.some((q) => q.agent === 'working');
     const done = i !== S.active && agents.some((q) => q.agent === 'done');
     const linked = agents.some((q) => S.links.some((k) => k.a === q.id || k.b === q.id));
-    const dot = t.needs ? h('span', { class: 'dot needs', title: 'Needs you' }) : working ? h('span', { class: 'dot working', title: 'Copilot is working' }) : done ? h('span', { class: 'dot done', title: 'Copilot finished' }) : t.error ? h('span', { class: 'dot error' }) : null;
-    const b = h('button', { class: `tab${i === S.active ? ' active' : ''}`, role: 'tab', 'aria-selected': i === S.active ? 'true' : 'false', onclick: () => selectTab(i), ondblclick: () => renameTab(t) },
-      h('button', { class: 'close', 'aria-label': 'Close tab', text: '×', onclick: (e) => { e.stopPropagation(); closeTab(t); } }),
-      dot, h('span', { class: 'name', text: tabTitle(t) }), linked ? h('span', { class: 'link', title: 'Connected session', text: '⇄' }) : null, i < 9 ? h('span', { class: 'key', text: `⌘${i + 1}` }) : null);
+    const dot = t.needs ? h('span', { class: 'dot needs', title: 'Needs you' }) : working ? h('span', { class: 'dot working', title: 'Copilot is working' }) : done ? h('span', { class: 'dot done', title: 'Copilot finished' }) : t.error ? h('span', { class: 'dot error', title: 'A program ended with an error' }) : null;
+    const copilots = agents.filter(isCopilot).length;
+    const count = agents.length;
+    const hint = `${tabTitle(t)}: ${agents.map(activity).join(', ')}${i < 9 ? ` · ⌘${i + 1}` : ''} · double-click to rename`;
+    const b = h('button', { class: `tab${i === S.active ? ' active' : ''}`, role: 'tab', title: hint, 'aria-selected': i === S.active ? 'true' : 'false', onclick: () => selectTab(i), ondblclick: () => renameTab(t) },
+      h('button', { class: 'close', 'aria-label': 'Close tab', title: 'Close tab ⌥⌘W', text: '×', onclick: (e) => { e.stopPropagation(); closeTab(t); } }),
+      dot, h('span', { class: 'name', text: tabTitle(t) }),
+      copilots ? h('span', { class: 'chip copilot', text: copilots > 1 ? `Copilot ×${copilots}` : 'Copilot' }) : null,
+      count > 1 ? h('span', { class: 'chip', title: `${count} panes`, text: `${count} panes` }) : null,
+      linked ? h('span', { class: 'link', title: 'Connected session', text: '⇄' }) : null, i < 9 ? h('span', { class: 'key', text: `⌘${i + 1}` }) : null);
     return b;
-  }), h('button', { id: 'new-tab', 'aria-label': 'New tab', text: '+ ⌘T', onclick: () => newTab() }));
+  }), h('button', { id: 'new-tab', 'aria-label': 'New tab', title: 'New tab ⌘T', text: '+', onclick: () => newTab() }));
   const t = activeTab();
   const p = focusedPane();
-  const title = t ? `${tabTitle(t)} — ${p ? p.title || paneLabel(p) : ''}` : 'Orchard';
+  let title = 'Orchard';
+  if (t && p) {
+    const where = isPreview(p) ? '' : ` in ${prettyPath(p.cwd)}`;
+    title = `${t.customTitle ? `${t.customTitle} — ` : ''}${activity(p)}${where}`;
+  }
   $('#window-title').textContent = title;
   document.title = title;
+  drawToolbar();
+  const welcome = $('#welcome');
+  const showWelcome = !S.tabs.length;
+  if (showWelcome && welcome.classList.contains('hidden')) drawWelcome();
+  welcome.classList.toggle('hidden', !showWelcome);
+}
+
+// ---------- toolbar: everything you would otherwise need a shortcut for
+const TOOLS = [
+  ['copilot', '✦', 'Copilot', 'Start Copilot in a pane beside this one', '⌥⌘N', 'newCopilot'],
+  ['split', '◫', 'Split', 'Split this pane: right ⌘D, down ⇧⌘D', '⌘D', 'splitRight'],
+  ['artifacts', '▦', 'Artifacts', 'Show or collapse the slides, docs and pages Copilot made', '⌥⌘P', 'togglePreview'],
+  ['memory', '◆', 'Memory', 'What Copilot remembers about this folder', '⌥⌘M', 'memory'],
+  ['connect', '⇄', 'Connect', 'Send this Copilot’s work to another Copilot', '⌥⌘L', 'connect'],
+];
+function drawToolbar() {
+  const bar = $('#toolbar');
+  const none = !S.tabs.length;
+  const tool = ([key, icon, label, tip, keys, name]) => {
+    const off = none && key !== 'copilot';
+    return h('button', { class: `tool${off ? ' off' : ''}`, title: `${tip}  ${keys}`, 'aria-label': label, disabled: off, onclick: () => run(name) }, h('span', { class: 'ti', text: icon }), h('span', { class: 'tl', text: label }));
+  };
+  bar.replaceChildren(...TOOLS.map(tool),
+    h('button', { class: 'tool search', title: 'Search panes, artifacts, memory and every command  ⌘K', 'aria-label': 'Search and commands', onclick: () => run('palette') }, h('span', { class: 'tl', text: 'Search and commands' }), h('kbd', { text: '⌘K' })),
+    h('button', { class: 'tool help', title: 'All keyboard shortcuts  ⌘/', 'aria-label': 'Keyboard shortcuts', onclick: () => run('shortcuts') }, h('span', { class: 'ti', text: '?' })),
+    h('button', { class: 'tool help', title: 'Settings  ⌘,', 'aria-label': 'Settings', onclick: () => run('settings') }, h('span', { class: 'ti', text: '⚙' })));
+}
+
+// ---------- welcome: shown when no tab is open (first launch, or after closing the last tab)
+async function drawWelcome() {
+  const box = $('#welcome');
+  const [recent, info, mem, oa] = await Promise.all([api.recent.list().catch(() => []), api.info(), api.memory.status().catch(() => ({})), api.artifacts.status().catch(() => ({}))]);
+  if (S.tabs.length) return;
+  const big = (icon, title, sub, keys, fn, primary = false) => h('button', { class: `wbig${primary ? ' primary' : ''}`, onclick: fn },
+    h('span', { class: 'wi', text: icon }), h('span', { class: 'wt' }, h('b', { text: title }), h('small', { text: sub })), h('kbd', { text: keys }));
+  const recentRows = recent.length
+    ? recent.map((dir) => h('div', { class: 'wrow' },
+      h('button', { class: 'wopen', title: `Open a terminal in ${prettyPath(dir)}`, onclick: () => openFolderTab(dir) }, h('b', { text: basename(dir) }), h('small', { text: prettyPath(dir) })),
+      h('button', { class: 'wcop', title: `Start Copilot in ${prettyPath(dir)}`, onclick: () => openFolderTab(dir, { copilot: true }) }, '✦ Copilot')))
+    : [h('div', { class: 'sub', text: 'Folders you open show up here.' })];
+  const status = (ok, text, fix) => h('div', { class: `wstat${ok ? ' ok' : ''}` }, h('span', { class: 'dot' }), h('span', { text }), fix ? h('small', { text: fix }) : null);
+  const oaWords = { ready: 'Artifact pages: ready', starting: 'Artifact pages: starting…', missing: 'Artifact pages: not set up', error: 'Artifact pages: stopped', off: 'Artifact pages: starting…' };
+  box.replaceChildren(h('div', { class: 'wcol' },
+    h('div', { class: 'whead' },
+      h('div', { class: 'wlogo', 'aria-hidden': 'true' }, h('span'), h('span'), h('span')),
+      h('div', {}, h('h1', { text: 'Orchard' }), h('div', { class: 'sub', text: 'Run several Copilot sessions side by side. Each tab is a folder; each pane in it is a terminal.' }))),
+    h('div', { class: 'wbigs' },
+      big('✦', 'Start Copilot in a folder…', 'Pick your project. Copilot starts there in a new tab.', '⇧⌘O', () => run('copilotInFolder'), true),
+      big('›_', 'Open a terminal', 'A normal shell in your home folder.', '⌘T', () => run('newTab')),
+      big('▢', 'Open a folder…', 'A shell in the folder you pick.', '⌘O', () => run('openFolder'))),
+    h('section', {}, h('h3', { text: 'Recent folders' }), h('div', { class: 'wrecent' }, recentRows)),
+    h('section', {}, h('h3', { text: 'Five shortcuts worth learning' }), h('div', { class: 'wkeys' },
+      [['⌘K', 'Search and every command'], ['⌘T', 'New tab'], ['⌘D', 'Split the pane'], ['⌥⌘N', 'Copilot beside this pane'], ['⌘/', 'All shortcuts']].map(([k, t]) => h('div', { class: 'wkey' }, h('kbd', { text: k }), h('span', { text: t }))))),
+    h('div', { class: 'wstats' },
+      status(!!info.copilot, info.copilot ? 'Copilot CLI: found' : 'Copilot CLI: not found', info.copilot ? '' : 'brew install copilot-cli'),
+      status(!!mem.installed, mem.installed ? `Memory: ck ${mem.version || ''}` : 'Memory: not set up', mem.installed ? '' : 'install the copilot-memory-kit'),
+      status(oa.state === 'ready', oaWords[oa.state] || 'Artifact pages', oa.state === 'missing' ? 'run ./install.sh' : ''))));
+}
+
+/** A new tab in `dir`, optionally starting Copilot there. */
+function openFolderTab(dir, { copilot = false } = {}) {
+  api.recent.add(dir);
+  return newTab({ cwd: dir, copilot });
+}
+async function pickAndOpen({ copilot = false } = {}) {
+  const dir = await api.pickFolder(copilot ? 'Start Copilot in a folder' : 'Open a folder');
+  if (dir) openFolderTab(dir, { copilot });
 }
 
 function renameTab(t = activeTab()) {
@@ -576,9 +717,9 @@ function renameTab(t = activeTab()) {
 }
 
 const SHORTCUTS = [
-  ['Tabs and panes', [['New tab', '⌘T'], ['Go to tab 1–9', '⌘1 … ⌘9'], ['Tab that needs you', '⇧⌘U'], ['Split right', '⌘D'], ['Split down', '⇧⌘D'], ['Move between panes', '⌥⌘ ←↑↓→'], ['Next / previous pane', '⌘] / ⌘['], ['Zoom pane', '⇧⌘↩'], ['Restart pane', '⌘R'], ['Close pane', '⌘W'], ['Close tab', '⌥⌘W']]],
+  ['Tabs and panes', [['Start Copilot in a folder', '⇧⌘O'], ['Open a folder', '⌘O'], ['New tab', '⌘T'], ['Go to tab 1–9', '⌘1 … ⌘9'], ['Tab that needs you', '⇧⌘U'], ['Split right', '⌘D'], ['Split down', '⇧⌘D'], ['Move between panes', '⌥⌘ ←↑↓→'], ['Next / previous pane', '⌘] / ⌘['], ['Zoom pane', '⇧⌘↩'], ['Restart pane', '⌘R'], ['Close pane', '⌘W'], ['Close tab', '⌥⌘W']]],
   ['Copy and send', [['Copy', '⌘C'], ['Paste (text, files, pictures)', '⌘V'], ['Copy last reply', '⇧⌘C'], ['Send selection to…', '⌥⌘S'], ['Find in pane', '⌘F'], ['Clear pane', '⇧⌘K']]],
-  ['Copilot, artifacts, memory', [['Command palette', '⌘K'], ['New Copilot pane', '⌥⌘N'], ['Show artifacts', '⌥⌘P'], ['Artifact library', '⌥⌘A'], ['Reload artifact', '⌥⌘R'], ['Memory', '⌥⌘M'], ['Save selection to memory', '⇧⌘M'], ['Connect session', '⌥⌘L'], ['Bigger / smaller text', '⌘= / ⌘-'], ['Settings', '⌘,'], ['All shortcuts', '⌘/']]],
+  ['Copilot, artifacts, memory', [['Command palette', '⌘K'], ['New Copilot pane', '⌥⌘N'], ['Show or collapse artifacts', '⌥⌘P'], ['Artifact library', '⌥⌘A'], ['Reload artifact', '⌥⌘R'], ['Memory', '⌥⌘M'], ['Save to memory', '⇧⌘M'], ['Connect session', '⌥⌘L'], ['Bigger / smaller text', '⌘= / ⌘-'], ['Settings', '⌘,'], ['All shortcuts', '⌘/']]],
 ];
 function showShortcuts() {
   sheet((panel) => {
@@ -600,6 +741,16 @@ function showSettings() {
     const limit = h('select', { 'aria-label': 'Reply limit' }, [1, 2, 3, 5, 8, 10, 20].map((n) => h('option', { value: String(n), text: `${n} repl${n === 1 ? 'y' : 'ies'}` })));
     limit.value = String(s.connectLimit);
     limit.addEventListener('change', () => api.settings.set('connectLimit', Number(limit.value)));
+    const hereBox = h('input', { type: 'checkbox', 'aria-label': 'Show pages Copilot opens in Orchard' });
+    const hereNote = h('small', { class: 'sub' });
+    const openHere = h('label', { class: 'row' }, hereBox, h('span', {}, 'Show pages Copilot opens in Orchard, not in the browser', h('br'), hereNote));
+    hereBox.disabled = true;
+    api.artifacts.openInOrchard().then((r) => { hereBox.disabled = !r.ok; hereBox.checked = !!r.on; hereNote.textContent = r.ok ? '' : r.error; });
+    hereBox.addEventListener('change', async () => {
+      const r = await api.artifacts.openInOrchard(hereBox.checked);
+      if (r.ok) { hereBox.checked = r.on; toast(r.on ? 'Copilot’s pages open in Orchard' : 'Copilot’s pages open in the browser', '', [], 'ok'); }
+      else { hereBox.checked = !hereBox.checked; toast('Could not change it', r.error, [], 'warn'); }
+    });
     const oaLine = h('div', { class: 'sub' });
     const memLine = h('div', { class: 'sub' });
     api.artifacts.status().then((st) => {
@@ -613,7 +764,24 @@ function showSettings() {
     const size = h('select', { 'aria-label': 'Text size' }, [11, 12, 13, 14, 15, 16, 18, 20].map((n) => h('option', { value: String(n), text: `${n} pt` })));
     size.value = String(s.fontSize);
     size.addEventListener('change', () => api.settings.set('fontSize', Number(size.value)));
-    panel.append(h('h2', { text: 'Settings' }), h('label', {}, 'Theme', theme), h('label', {}, 'Text size', size),
+    const folder = h('select', { 'aria-label': 'New tabs open in' }, h('option', { value: 'current', text: 'The folder of the pane I am in' }), h('option', { value: 'home', text: 'My home folder' }));
+    folder.value = s.newTabFolder;
+    folder.addEventListener('change', () => api.settings.set('newTabFolder', folder.value));
+    const cmd = h('input', { type: 'text', value: s.newTabCommand, placeholder: 'Nothing: just a shell', 'aria-label': 'Command for new tabs', spellcheck: 'false' });
+    const saveCmd = () => api.settings.set('newTabCommand', cmd.value.trim());
+    cmd.addEventListener('change', saveCmd);
+    cmd.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveCmd(); cmd.blur(); } });
+    const preset = (label, value) => h('button', { class: 'preset', type: 'button', text: label, onclick: () => { cmd.value = value; saveCmd(); } });
+    panel.classList.add('settings');
+    panel.append(h('h2', { text: 'Settings' }),
+      h('h3', { text: 'New tabs' }),
+      h('label', {}, 'Open in', folder),
+      h('label', {}, 'Run this command when a new tab opens', cmd),
+      h('div', { class: 'presets' }, h('span', { text: 'Quick picks:' }), preset('Nothing', ''), preset('Copilot', 'copilot'), preset('Copilot, resume last session', 'copilot --continue'), preset('git status', 'git status')),
+      h('div', { class: 'sub', text: 'It runs in the new tab’s shell as if you typed it. Restored tabs and split panes do not run it.' }),
+      h('h3', { text: 'Look' }),
+      h('label', {}, 'Theme', theme), h('label', {}, 'Text size', size),
+      h('h3', { text: 'Window' }),
       check('restoreTabs', 'Bring back my tabs and panes when Orchard opens'),
       check('resumeCopilot', 'Resume Copilot sessions with copilot --continue'),
       check('dimInactivePanes', 'Dim panes that are not focused'),
@@ -621,7 +789,9 @@ function showSettings() {
       check('optionIsMeta', 'Use Option as Meta (for Emacs-style keys)'),
       h('h3', { text: 'Copilot and artifacts' }),
       check('autoOpenArtifacts', 'Open an artifact beside the Copilot that is making it'),
+      check('collapseForArtifacts', 'When an artifact opens, collapse the tab’s other panes (they come back when it closes)'),
       check('nudgeOnComments', 'When I comment on an artifact, put a note at Copilot’s prompt'),
+      openHere,
       h('label', {}, 'Connected sessions stop after', limit),
       oaLine, memLine,
       h('div', { class: 'buttons' }, h('button', { class: 'primary', text: 'Done', onclick: closeSheet })));
@@ -671,8 +841,8 @@ function saveNow() {
     focus: L.panes(t.tree).indexOf(t.focus),
     tree: L.mapPanes(t.tree, (n) => {
       const p = S.panes.get(n.id);
-      if (isPreview(p)) return { type: 'pane', id: n.id, kind: 'preview', cwd: p.cwd || '', artifactId: p.artifactId || null, home: !!p.home };
-      return { type: 'pane', id: n.id, cwd: p.cwd || '', copilot: isCopilot(p) };
+      if (isPreview(p)) return { type: 'pane', id: n.id, kind: 'preview', cwd: p.cwd || '', artifactId: p.artifactId || null, home: !!p.home, collapsed: !!p.collapsed };
+      return { type: 'pane', id: n.id, cwd: p.cwd || '', copilot: isCopilot(p), collapsed: !!p.collapsed, auto: !!p.autoCollapsed };
     }),
   }));
   api.layout.save({ version: 1, active: S.active, tabs });
@@ -688,7 +858,7 @@ function restore(layout) {
     $('#tabs').append(tab.view);
     tab.tree = L.mapPanes(tree, (n) => {
       const preview = n.kind === 'preview';
-      const p = makePane(tab, { cwd: typeof n.cwd === 'string' ? n.cwd : '', copilot: n.copilot === true, kind: preview ? 'preview' : 'term', artifactId: typeof n.artifactId === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(n.artifactId) ? n.artifactId : null, home: n.home === true });
+      const p = makePane(tab, { cwd: typeof n.cwd === 'string' ? n.cwd : '', copilot: n.copilot === true, kind: preview ? 'preview' : 'term', artifactId: typeof n.artifactId === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(n.artifactId) ? n.artifactId : null, home: n.home === true, collapsed: n.collapsed === true, auto: n.auto === true });
       if (!preview) count++;
       return L.pane(p.id);
     });
@@ -709,7 +879,7 @@ const typeName = (t) => TYPE_NAMES[String(t || '').toLowerCase()] || (t ? String
 const drawerOpen = () => !$('#drawer').classList.contains('hidden');
 const previewIn = (tab) => tab && tab.tree ? L.panes(tab.tree).map((id) => S.panes.get(id)).find(isPreview) || null : null;
 
-function makePreviewPane(tab, id, { cwd, artifactId, home }) {
+function makePreviewPane(tab, id, { cwd, artifactId, home, collapsed = false }) {
   const title = h('span', { class: 'ptitle', text: home ? 'Artifact library' : 'Artifact' });
   const kind = h('span', { class: 'pkind' });
   const flash = h('span', { class: 'pflash', text: 'Updated' });
@@ -719,10 +889,15 @@ function makePreviewPane(tab, id, { cwd, artifactId, home }) {
     btn('Reload ⌥⌘R', '↻', () => reloadPreview(S.panes.get(id))),
     btn('Artifact library ⌥⌘A', '▦', () => setPreviewTarget(S.panes.get(id), { home: true })),
     btn('Zoom pane ⇧⌘↩', '⤢', () => { focusPaneId(id, false); zoomPane(); }),
-    btn('Close preview', '✕', () => closePane(S.panes.get(id), false)));
+    btn('Collapse to the side ⌥⌘P (click the strip to bring it back)', '⇥', () => setCollapsed(S.panes.get(id), true)),
+    btn('Close the artifact pane', '✕', () => closePane(S.panes.get(id), false)));
   const body = h('div', { class: 'pbody' });
-  const el = h('div', { class: 'pane preview', 'data-pane': id }, head, body);
-  const p = { id, kind: 'preview', tabId: tab.id, el, head, body, titleEl: title, kindEl: kind, flashEl: flash, cwd, artifactId, home, url: '', pageTitle: '', state: 'idle', error: '', needs: false, alive: false, agent: 'idle' };
+  const stripTitle = h('span', { class: 'vt' });
+  const stripDot = h('span', { class: 'sdot', title: 'Changed while collapsed' });
+  const strip = h('button', { class: 'pstrip', title: 'Show the artifact ⌥⌘P', 'aria-label': 'Show the artifact', onclick: (e) => { e.stopPropagation(); setCollapsed(S.panes.get(id), false); } },
+    h('span', { class: 'si', text: '⇤' }), stripDot, stripTitle);
+  const el = h('div', { class: `pane preview${collapsed ? ' collapsed' : ''}`, 'data-pane': id }, head, body, strip);
+  const p = { id, kind: 'preview', tabId: tab.id, el, head, body, titleEl: title, kindEl: kind, flashEl: flash, stripTitle, stripDot, collapsed, cwd, artifactId, home, url: '', pageTitle: '', state: 'idle', error: '', needs: false, alive: false, agent: 'idle' };
   S.panes.set(id, p);
   el.addEventListener('mousedown', () => focusPaneId(id, false), true);
   new ResizeObserver(() => syncViews()).observe(body);
@@ -737,6 +912,8 @@ function drawPreviewState(p) {
   p.kindEl.style.display = p.kindEl.textContent ? '' : 'none';
   // A showing page has its own title bar; Orchard's bar is for the states before it.
   p.el.classList.toggle('ready', p.state === 'ready');
+  p.el.classList.toggle('page', !p.home);
+  p.stripTitle.textContent = p.titleEl.textContent;
   syncViews();
   if (p.state === 'ready' || p.state === 'loading') {
     p.body.replaceChildren(p.state === 'loading' ? h('div', { class: 'pstate' }, h('div', { class: 'spinner' }), h('div', { class: 'sub', text: 'Opening…' })) : '');
@@ -810,19 +987,25 @@ function reloadPreview(p = focusedPane()) {
 }
 
 /** Opens a preview next to `from` (a terminal pane), or reuses the tab's preview. */
-function openPreview(from, target, { focus = true } = {}) {
+function openPreview(from, target, { focus = true, expand = true } = {}) {
   const tab = from ? tabOf(from) : activeTab();
   if (!tab) return null;
   let p = previewIn(tab);
   if (p) {
     if (target.home || target.artifactId !== p.artifactId || p.state !== 'ready') setPreviewTarget(p, target);
+    if (p.collapsed) {
+      if (expand) setCollapsed(p, false);
+      else p.stripDot.classList.add('on');
+    }
   } else {
     const src = from && !isPreview(from) ? from : S.panes.get(tab.focus);
     p = makePane(tab, { kind: 'preview', cwd: src ? src.cwd : '', artifactId: target.artifactId || null, home: !!target.home });
     tab.zoom = null;
-    tab.tree = L.split(tab.tree, src.id, 'row', p.id);
+    tab.tree = L.addRight(tab.tree, p.id, L.panes(tab.tree).length > 1 ? 0.4 : 0.5);
+    if (expand) collapseOthersFor(p, from, false);
     renderTab(tab);
   }
+  if (p && !p.collapsed && expand && from && !isPreview(from)) collapseOthersFor(p, from);
   if (focus) requestAnimationFrame(() => focusPaneId(p.id, false));
   saveSoon();
   return p;
@@ -841,10 +1024,72 @@ function togglePreview() {
   const tab = activeTab();
   if (!tab) return;
   const existing = previewIn(tab);
-  if (existing) return closePane(existing, false);
+  if (existing) return setCollapsed(existing, !existing.collapsed);
   const p = focusedPane();
   const a = artifactFor(p);
   openPreview(p, { artifactId: a ? a.id : null }, { focus: false });
+}
+
+/** Collapse the artifact pane to a thin strip on the right (its page stays loaded), or bring it back. */
+function setCollapsed(p, on, { render = true, auto = false } = {}) {
+  if (!p || !!p.collapsed === on) return;
+  const tab = tabOf(p);
+  const open = L.panes(tab.tree).map((id) => S.panes.get(id)).filter((q) => q && !q.collapsed);
+  if (on && open.length <= 1) return; // a tab always keeps one pane open
+  p.collapsed = on;
+  p.autoCollapsed = on && auto;
+  p.el.classList.toggle('collapsed', on);
+  if (!isPreview(p)) p.stripTitle.textContent = paneLabel(p);
+  if (!on && isPreview(p)) p.stripDot.classList.remove('on');
+  if (tab.zoom === p.id && on) tab.zoom = null;
+  if (on && tab.focus === p.id) tab.focus = (open.find((q) => q !== p && !isPreview(q)) || open.find((q) => q !== p)).id;
+  if (isPreview(p)) {
+    if (on) restoreAutoCollapsed(tab, false);
+    else collapseOthersFor(p, null, false);
+  }
+  if (!on && !isPreview(p)) tab.focus = p.id;
+  if (!render) return;
+  renderTab(tab);
+  if (tab === activeTab()) focusPaneId(tab.focus, true);
+  renderChrome();
+  saveSoon();
+}
+
+/** An artifact opened in a tab with other panes: collapse them to strips (the Copilot it belongs to stays),
+ *  so the artifact gets room. They come back when the artifact pane is collapsed or closed. */
+function collapseOthersFor(pv, keep, render = true) {
+  if (!S.settings.collapseForArtifacts || !pv || pv.collapsed) return;
+  const tab = tabOf(pv);
+  const terms = L.panes(tab.tree).map((id) => S.panes.get(id)).filter((q) => q && !isPreview(q));
+  const stay = keep && !isPreview(keep) ? keep : terms.find((q) => q.id === tab.lastTerm) || terms.find((q) => isCopilot(q)) || terms[0];
+  let changed = false;
+  for (const q of terms) {
+    if (q === stay || q.collapsed) continue;
+    q.collapsed = true;
+    q.autoCollapsed = true;
+    q.el.classList.add('collapsed');
+    q.stripTitle.textContent = paneLabel(q);
+    changed = true;
+  }
+  const f = S.panes.get(tab.focus);
+  if (f && f.collapsed && stay) tab.focus = stay.id;
+  if (changed && render) { renderTab(tab); saveSoon(); }
+}
+
+/** Bring back the panes an artifact collapsed. */
+function restoreAutoCollapsed(tab, render = true) {
+  if (!tab || !tab.tree) return;
+  let changed = false;
+  for (const id of L.panes(tab.tree)) {
+    const q = S.panes.get(id);
+    if (q && q.autoCollapsed && q.collapsed) {
+      q.collapsed = false;
+      q.autoCollapsed = false;
+      q.el.classList.remove('collapsed');
+      changed = true;
+    }
+  }
+  if (changed && render) { renderTab(tab); saveSoon(); }
 }
 
 function openLibrary() {
@@ -867,7 +1112,7 @@ function syncViews() {
       const t = tabOf(p);
       const shown = t === tab && (!t.zoom || t.zoom === p.id) && p.el.isConnected;
       const r = p.body.getBoundingClientRect();
-      list.push({ id: p.id, url: p.url, visible: shown && !blocked && (p.state === 'ready' || p.state === 'loading') && r.width > 0, bounds: { x: r.left, y: r.top, width: r.width, height: r.height } });
+      list.push({ id: p.id, url: p.url, visible: shown && !blocked && !p.collapsed && (p.state === 'ready' || p.state === 'loading') && r.width > 0, bounds: { x: r.left, y: r.top, width: r.width, height: r.height } });
     }
     placeToasts(list);
     api.artifacts.sync(list);
@@ -915,6 +1160,7 @@ api.artifacts.onState(async ({ state, error }) => {
   const was = S.oa.state;
   S.oa = { state, error };
   if (state === 'ready') await refreshArtifacts();
+  if (!S.tabs.length) drawWelcome();
   if (state !== was) {
     for (const p of S.panes.values()) {
       if (!isPreview(p)) continue;
@@ -940,6 +1186,7 @@ async function artifactChanged(id, removed, artifact) {
   }
   artifact = S.artifacts.find((a) => a.id === id) || artifact;
   for (const p of showing) {
+    if (p.collapsed) p.stripDot.classList.add('on');
     p.flashEl.classList.remove('on');
     void p.flashEl.offsetWidth;
     p.flashEl.classList.add('on');
@@ -953,7 +1200,7 @@ async function artifactChanged(id, removed, artifact) {
   const tab = tabOf(from);
   const existing = previewIn(tab);
   if (existing && existing.artifactId === id) return;
-  openPreview(from, { artifactId: id }, { focus: false });
+  openPreview(from, { artifactId: id }, { focus: false, expand: false });
   if (tab !== activeTab()) toast(`${typeName(artifact.type)} opened in “${tabTitle(tab)}”`, artifact.title, [{ label: 'Show', fn: () => focusPaneId(tab.focus) }]);
 }
 
@@ -971,6 +1218,20 @@ api.artifacts.onWake(({ artifactId, via }) => {
   } else toast('Comment waiting for Copilot', 'Send Copilot any message and it reads your comment first.', [{ label: 'Go there', fn: () => focusPaneId(p.id) }]);
 });
 
+api.artifacts.onOpen(async ({ url, view_url: viewUrl }) => {
+  const id = String(url || viewUrl || '').split('?')[0].split('/').pop();
+  if (!/^[A-Za-z0-9_-]{1,120}$/.test(id)) return;
+  await refreshArtifacts();
+  const a = S.artifacts.find((x) => x.id === id);
+  const session = a && /^copilot:(.+)$/.exec(a.owner || '');
+  let from = session ? S.panes.get(S.sessionPane.get(session[1])) : null;
+  if (!from) from = focusedPane();
+  if (!from) { newTab(); from = focusedPane(); }
+  const tab = tabOf(from);
+  openPreview(from, { artifactId: id }, { focus: false });
+  if (tab !== activeTab()) toast(`${a ? typeName(a.type) : 'Artifact'} opened in “${tabTitle(tab)}”`, a ? a.title : '', [{ label: 'Show', fn: () => focusPaneId(tab.focus) }]);
+});
+
 api.artifacts.onView((e) => {
   if (e.type === 'download') {
     if (e.state === 'completed') toast(`Saved ${e.name}`, 'In your Downloads folder.', [{ label: 'Show in Finder', fn: () => api.showFile(e.path) }], 'ok');
@@ -983,6 +1244,7 @@ api.artifacts.onView((e) => {
   else if (e.type === 'failed') { p.state = 'error'; p.error = `The page did not load: ${e.error}`; p.url = ''; drawPreviewState(p); syncViews(); }
   else if (e.type === 'title') { p.pageTitle = e.title; drawPreviewState(p); renderChrome(); }
   else if (e.type === 'focus') focusPaneId(p.id, false);
+  else if (e.type === 'pageClose') setCollapsed(p, true);
   else if (e.type === 'open') { p.url = e.url; p.state = 'loading'; p.home = false; drawPreviewState(p); syncViews(); }
   else if (e.type === 'cmd') { focusPaneId(p.id, false); run(e.name); }
 });
@@ -999,6 +1261,7 @@ api.copilot.onEvent(({ paneId, event, sessionId }) => {
   const tab = tabOf(p);
   if (event === 'sessionStart') {
     p.agent = 'idle';
+    if (p.cwd) api.recent.add(p.cwd);
     const waiting = S.waitingCopilot.get(paneId);
     if (waiting) { S.waitingCopilot.delete(paneId); setTimeout(waiting, 1500); }
   } else if (event === 'userPromptSubmitted') {
@@ -1007,7 +1270,7 @@ api.copilot.onEvent(({ paneId, event, sessionId }) => {
     const looking = S.windowFocused && tab === activeTab() && tab.focus === p.id;
     p.agent = looking ? 'idle' : 'done';
     if (!looking && (!S.windowFocused || tab !== activeTab())) api.notify({ title: `Copilot finished in ${tabTitle(tab)}`, body: 'Its reply is ready.' });
-    setTimeout(() => linkTurnEnded(p), 400);
+    turnReply(p).then((info) => linkTurnEnded(p, info));
   }
   renderChrome();
 });
@@ -1051,7 +1314,7 @@ function newCopilotPane(from = focusedPane(), dir = 'row') {
 // ---------- connected sessions
 function linkLabel(p) {
   const t = tabOf(p);
-  return `${paneLabel(p)} in “${t ? tabTitle(t) : '?'}”`;
+  return t && t.customTitle ? `${paneLabel(p)} (“${t.customTitle}”)` : paneLabel(p);
 }
 
 function endLinksOf(paneId, why) {
@@ -1086,13 +1349,29 @@ function drawLinkPill(p) {
     h('button', { 'aria-label': 'Disconnect', text: '✕', onclick: (e) => { e.stopPropagation(); endLinksOf(p.id, 'you'); } })));
 }
 
-async function linkTurnEnded(p) {
+/** The reply of the turn that just ended. Copilot runs its stop hook a moment before the reply
+ *  reaches its transcript, so wait until a new message from Copilot is there (up to a few seconds). */
+async function turnReply(p, ms = 8000) {
+  const before = p.turnsSeen || 0;
+  const t0 = Date.now();
+  let info = null;
+  while (Date.now() - t0 < ms) {
+    info = await api.copilot.session(p.id).catch(() => null);
+    if (!info || !info.hasTranscript) break;
+    if (info.turns > before && info.lastRole === 'assistant') break;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  if (info) p.turnsSeen = info.turns;
+  return info;
+}
+
+async function linkTurnEnded(p, fresh = null) {
   for (const k of S.links.slice()) {
     const outgoing = k.a === p.id || (k.both && k.b === p.id);
     if (!outgoing) continue;
     const to = S.panes.get(k.a === p.id ? k.b : k.a);
     if (!to) { endLinksOf(p.id, 'ended'); continue; }
-    const info = await api.copilot.session(p.id);
+    const info = fresh || (await api.copilot.session(p.id));
     const reply = (info && info.reply) || lastReply(p);
     if (!reply) continue;
     k.count++;
@@ -1111,7 +1390,15 @@ function flushInbox(p) {
 }
 
 async function connectSession(from = focusedPane()) {
-  if (!from || isPreview(from) || !isCopilot(from)) return toast('Start from a Copilot pane', 'Click a pane where Copilot is running, then press ⌥⌘L.', [], 'warn');
+  // Start from the focused Copilot, else a Copilot in this tab, else any Copilot.
+  if (!from || isPreview(from) || !isCopilot(from)) {
+    const all = [...S.panes.values()].filter((q) => !isPreview(q) && q.alive && isCopilot(q));
+    from = all.find((q) => tabOf(q) === activeTab()) || all[0] || null;
+  }
+  if (!from) {
+    const here = focusedPane();
+    return toast('No Copilot is running yet', 'Connect sends one Copilot’s work to another. Start Copilot first.', [{ label: 'Start Copilot here', fn: () => (here ? newCopilotPane(here) : newTab({ copilot: true })) }], 'warn');
+  }
   const info = await api.copilot.session(from.id);
   const targets = [...S.panes.values()].filter((q) => q.id !== from.id && !isPreview(q) && q.alive && isCopilot(q));
   const reply = (info && info.reply) || lastReply(from);
@@ -1198,7 +1485,7 @@ async function drawDrawer() {
   const box = $('#drawer');
   const p = focusedPane();
   const cwd = (p && p.cwd) || S.home;
-  const head = h('div', { class: 'dhead' }, h('div', {}, h('div', { class: 'dt', text: 'Memory' }), h('div', { class: 'ds', text: basename(cwd) || cwd })), h('button', { 'aria-label': 'Close', text: '✕', onclick: () => toggleDrawer(false) }));
+  const head = h('div', { class: 'dhead' }, h('div', {}, h('div', { class: 'dt', text: 'Memory' }), h('div', { class: 'ds', text: basename(cwd) || cwd })), h('div', { class: 'dacts' }, h('button', { class: 'yes', text: '＋ Save a note', title: 'Save to memory ⇧⌘M', onclick: () => { toggleDrawer(false); saveToMemory(p && !isPreview(p) ? p : undefined); } }), h('button', { 'aria-label': 'Close', text: '✕', onclick: () => toggleDrawer(false) })));
   const st = await api.memory.status();
   if (!st.installed) {
     box.replaceChildren(head, h('div', { class: 'dempty' }, h('div', { class: 'big', text: 'Memory is off' }), h('div', { class: 'sub', text: 'Install the copilot-memory-kit (ck) to keep decisions, plans and rules across Copilot sessions. Orchard finds it at ~/.copilot/ck/bin/ck.' })));
@@ -1245,9 +1532,10 @@ async function drawDrawerBody(body, cwd) {
 
 // ---------- command palette (⌘K)
 const COMMANDS = [
+  ['Start Copilot in a folder…', '⇧⌘O', 'copilotInFolder'], ['Open a folder…', '⌘O', 'openFolder'],
   ['New tab', '⌘T', 'newTab'], ['New Copilot pane', '⌥⌘N', 'newCopilot'], ['Split right', '⌘D', 'splitRight'], ['Split down', '⇧⌘D', 'splitDown'],
-  ['Show artifacts', '⌥⌘P', 'togglePreview'], ['Artifact library', '⌥⌘A', 'library'], ['Memory', '⌥⌘M', 'memory'], ['Connect session…', '⌥⌘L', 'connect'], ['Disconnect sessions', '', 'disconnect'],
-  ['Send selection to…', '⌥⌘S', 'sendSelection'], ['Save selection to memory…', '⇧⌘M', 'saveToMemory'], ['Copy last reply', '⇧⌘C', 'copyLastOutput'],
+  ['Show or collapse artifacts', '⌥⌘P', 'togglePreview'], ['Artifact library', '⌥⌘A', 'library'], ['Memory', '⌥⌘M', 'memory'], ['Connect session…', '⌥⌘L', 'connect'], ['Disconnect sessions', '', 'disconnect'],
+  ['Send selection to…', '⌥⌘S', 'sendSelection'], ['Save to memory…', '⇧⌘M', 'saveToMemory'], ['Copy last reply', '⇧⌘C', 'copyLastOutput'],
   ['Zoom pane', '⇧⌘↩', 'zoomPane'], ['Find in pane', '⌘F', 'find'], ['Clear pane', '⇧⌘K', 'clear'], ['Rename tab…', '', 'renameTab'], ['Restart pane', '⌘R', 'restartPane'],
   ['Close pane', '⌘W', 'closePane'], ['Tab that needs you', '⇧⌘U', 'needsYou'], ['Settings', '⌘,', 'settings'], ['Keyboard shortcuts', '⌘/', 'shortcuts'], ['Open Artifacts log', '', 'oaLog'],
 ];
@@ -1272,7 +1560,7 @@ async function palette() {
     let items = [];
     let sel = 0;
     let memo = [];
-    const paneItems = () => [...S.panes.values()].filter((q) => !isPreview(q) && q !== from).map((q) => ({ group: 'Panes', label: `${paneLabel(q)} — ${tabTitle(tabOf(q))}`, right: q.agent === 'working' ? 'working' : basename(q.cwd), fn: () => focusPaneId(q.id) }));
+    const paneItems = () => [...S.panes.values()].filter((q) => !isPreview(q) && q !== from).map((q) => ({ group: 'Panes', label: paneLabel(q), right: q.agent === 'working' ? 'working' : `tab “${tabTitle(tabOf(q))}”`, fn: () => focusPaneId(q.id) }));
     const artItems = () => S.artifacts.map((a) => ({ group: 'Artifacts', label: a.title, right: typeName(a.type), fn: () => openPreview(from, { artifactId: a.id }) }));
     const cmdItems = () => COMMANDS.map(([label, key, name]) => ({ group: 'Commands', label, right: key, fn: () => run(name) }));
     const draw = () => {
@@ -1320,16 +1608,20 @@ async function palette() {
 }
 
 // ---------- commands
+const WITHOUT_TABS = ['newTab', 'newCopilot', 'openFolder', 'copilotInFolder', 'palette', 'settings', 'shortcuts', 'oaLog', 'library', 'closePane', 'closeTab'];
 function run(name, arg) {
   if (sheetOpen() && !['shortcuts', 'settings', 'palette'].includes(name)) return;
   const p = focusedPane();
   const t = activeTab();
+  if (!t && !WITHOUT_TABS.includes(name)) return;
   switch (name) {
+    case 'openFolder': return pickAndOpen();
+    case 'copilotInFolder': return pickAndOpen({ copilot: true });
     case 'newTab': return newTab();
     case 'splitRight': return split('row');
     case 'splitDown': return split('column');
-    case 'closePane': return closePane();
-    case 'closeTab': return closeTab();
+    case 'closePane': return t ? closePane() : window.close();
+    case 'closeTab': return t ? closeTab() : window.close();
     case 'restartPane': if (isPreview(p)) reloadPreview(p); else if (p && !p.alive) { p.term.reset(); spawn(p); } return;
     case 'renameTab': return renameTab();
     case 'copy': return copySelection();
@@ -1344,14 +1636,15 @@ function run(name, arg) {
     case 'clear': return p && p.term && p.term.clear();
     case 'palette': return palette();
     case 'togglePreview': return togglePreview();
-    case 'library': return openLibrary();
+    case 'library': if (!t) newTab(); return openLibrary();
     case 'reloadPreview': return reloadPreview();
     case 'memory': return toggleDrawer();
     case 'connect': return connectSession();
     case 'disconnect': return disconnectAll();
-    case 'newCopilot': return newCopilotPane();
+    case 'newCopilot': return t ? newCopilotPane() : newTab({ copilot: true });
     case 'oaLog': return showOaLog();
     case 'zoomPane': return zoomPane();
+    case 'collapsePane': return p && setCollapsed(p, true);
     case 'nextPane': if (t) focusPaneId(L.cycle(t.tree, t.focus, 1)); return;
     case 'prevPane': if (t) focusPaneId(L.cycle(t.tree, t.focus, -1)); return;
     case 'focusDir': if (t && !t.zoom) { const n = L.neighbor(t.tree, t.focus, arg); if (n) focusPaneId(n); } return;
@@ -1398,10 +1691,10 @@ window.addEventListener('beforeunload', saveNow);
   const [settings, info, layout] = await Promise.all([api.settings.get(), api.info(), api.layout.load()]);
   S.home = info.home;
   applySettings(settings);
-  if (!restore(layout)) newTab({ cwd: info.home });
+  restore(layout); // nothing restored: the welcome screen shows
   renderChrome();
   const st = await api.artifacts.status();
   S.oa = { state: st.state, error: st.error };
   if (st.state === 'ready') await refreshArtifacts();
-  window.__orchard = { S, run, L, openPreview, setPreviewTarget, connectSession, sendToCopilot, palette, toggleDrawer }; // for Orchard's own UI tests
+  window.__orchard = { S, run, L, openPreview, setPreviewTarget, connectSession, sendToCopilot, palette, toggleDrawer, openFolderTab, newCopilotPane, saveToMemory, showSettings, focusPaneId, newTab, closeTab, togglePreview, closePane, setCollapsed }; // for Orchard's own UI tests
 })();

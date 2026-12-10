@@ -101,7 +101,7 @@ class OpenArtifacts extends EventEmitter {
   }
 
   lastError() {
-    const lines = this.logTail.filter((l) => /error|fail|cannot|not found|requires|node/i.test(l));
+    const lines = [...new Set(this.logTail.filter((l) => /error|fail|cannot|not found|requires|node/i.test(l)))];
     return lines.slice(-2).join(' ').slice(0, 300);
   }
 

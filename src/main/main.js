@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Menu, ipcMain, clipboard, shell, Notification, session, dialog, nativeTheme } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, clipboard, shell, Notification, session, dialog, nativeTheme, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const netguard = require('./netguard.js');
@@ -19,6 +19,11 @@ const blocked = [];
 
 // Before anything loads: no background traffic from Chromium.
 netguard.quietChromium(app);
+// Test recordings: keep drawing while the window is behind other windows, so every frame is current.
+if (process.env.ORCHARD_TEST_RECORD) {
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+  app.commandLine.appendSwitch('disable-renderer-backgrounding');
+}
 app.setName('Orchard');
 
 if (!app.requestSingleInstanceLock()) {
@@ -80,6 +85,8 @@ function buildMenu() {
       label: 'Shell',
       submenu: [
         { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: cmd('newTab') },
+        { label: 'Open Folder…', accelerator: 'CmdOrCtrl+O', click: cmd('openFolder') },
+        { label: 'Start Copilot in a Folder…', accelerator: 'Shift+CmdOrCtrl+O', click: cmd('copilotInFolder') },
         { label: 'Split Right', accelerator: 'CmdOrCtrl+D', click: cmd('splitRight') },
         { label: 'Split Down', accelerator: 'Shift+CmdOrCtrl+D', click: cmd('splitDown') },
         { type: 'separator' },
@@ -100,7 +107,7 @@ function buildMenu() {
         { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: cmd('selectAll') },
         { type: 'separator' },
         { label: 'Send Selection to…', accelerator: 'Alt+CmdOrCtrl+S', click: cmd('sendSelection') },
-        { label: 'Save Selection to Memory…', accelerator: 'Shift+CmdOrCtrl+M', click: cmd('saveToMemory') },
+        { label: 'Save to Memory…', accelerator: 'Shift+CmdOrCtrl+M', click: cmd('saveToMemory') },
         { type: 'separator' },
         { label: 'Find…', accelerator: 'CmdOrCtrl+F', click: cmd('find') },
         { label: 'Find Next', accelerator: 'CmdOrCtrl+G', click: cmd('findNext') },
@@ -141,12 +148,12 @@ function buildMenu() {
     {
       label: 'Copilot',
       submenu: [
-        { label: 'Show Artifacts', accelerator: 'Alt+CmdOrCtrl+P', click: cmd('togglePreview') },
+        { label: 'Show or Collapse Artifacts', accelerator: 'Alt+CmdOrCtrl+P', click: cmd('togglePreview') },
         { label: 'Artifact Library', accelerator: 'Alt+CmdOrCtrl+A', click: cmd('library') },
         { label: 'Reload Artifact', accelerator: 'Alt+CmdOrCtrl+R', click: cmd('reloadPreview') },
         { type: 'separator' },
         { label: 'Memory', accelerator: 'Alt+CmdOrCtrl+M', click: cmd('memory') },
-        { label: 'Save Selection to Memory…', click: cmd('saveToMemory') },
+        { label: 'Save to Memory…', click: cmd('saveToMemory') },
         { type: 'separator' },
         { label: 'Connect Session…', accelerator: 'Alt+CmdOrCtrl+L', click: cmd('connect') },
         { label: 'Disconnect Sessions', click: cmd('disconnect') },
@@ -177,6 +184,7 @@ function setSetting(key, value) {
   settings = cleanSettings({ ...settings, [key]: value });
   store.write('settings.json', settings);
   nativeTheme.themeSource = settings.theme;
+  if (views) views.setTheme(settings.theme);
   send('settings', settings);
   buildMenu();
 }
@@ -211,6 +219,7 @@ function createWindow() {
   });
   win.once('ready-to-show', () => win.show());
   views = new ArtifactViews({ win, log: (url) => blocked.push(url), onEvent: (e) => send('oa:view', e) });
+  views.setTheme(settings.theme);
   win.on('close', () => {
     if (!win.isDestroyed()) store.write('window.json', win.getBounds());
   });
@@ -240,11 +249,13 @@ function contextMenu(spec) {
         enabled: !!spec.hasSelection && targets.length > 0,
         submenu: targets.length ? targets.map((t) => item(t.label, { action: 'sendTo', target: t.id })) : [{ label: 'No other panes', enabled: false }],
       },
-      item('Save to Memory…', { action: 'saveToMemory' }, { enabled: !!spec.hasSelection, accelerator: 'Shift+CmdOrCtrl+M' }),
+      item(spec.hasSelection ? 'Save Selection to Memory…' : 'Save Last Reply to Memory…', { action: 'saveToMemory' }, { accelerator: 'Shift+CmdOrCtrl+M' }),
+      item('Connect to Another Copilot…', { action: 'connect' }, { enabled: !!spec.copilot, accelerator: 'Alt+CmdOrCtrl+L' }),
       { type: 'separator' },
       item('Split Right', { action: 'splitRight' }, { accelerator: 'CmdOrCtrl+D' }),
       item('Split Down', { action: 'splitDown' }, { accelerator: 'Shift+CmdOrCtrl+D' }),
       item(spec.zoomed ? 'Restore Panes' : 'Zoom Pane', { action: 'zoomPane' }, { accelerator: 'Shift+CmdOrCtrl+Enter' }),
+      item('Collapse Pane', { action: 'collapsePane' }),
       { type: 'separator' },
       item('Clear', { action: 'clear' }, { accelerator: 'Shift+CmdOrCtrl+K' }),
       item('Close Pane', { action: 'closePane' }, { accelerator: 'CmdOrCtrl+W' }),
@@ -277,6 +288,7 @@ function registerIpc() {
   handle('oa:view', (id) => oa.view(String(id)));
   handle('oa:home', () => oa.homeUrl());
   handle('oa:restart', () => oa.restart());
+  handle('oa:openInOrchard', (on) => oaOpenInOrchard(typeof on === 'boolean' ? on : undefined));
   on('views:sync', (list) => views && views.sync(list));
   handle('views:cmd', (id, name) => views && views.command(String(id), String(name)));
   handle('views:url', (id) => (views ? views.currentUrl(String(id)) : ''));
@@ -291,7 +303,8 @@ function registerIpc() {
     const messages = file ? copilot.readTranscript(file) : [];
     const conversation = copilot.conversationText(messages);
     const reply = copilot.lastReply(messages);
-    return { sessionId: s.sessionId, cwd: s.cwd || '', hasTranscript: !!file, turns: messages.length, reply, conversation, replyTokens: copilot.tokens(reply), conversationTokens: copilot.tokens(conversation) };
+    const lastRole = messages.length ? messages[messages.length - 1].role : '';
+    return { sessionId: s.sessionId, cwd: s.cwd || '', hasTranscript: !!file, turns: messages.length, lastRole, reply, conversation, replyTokens: copilot.tokens(reply), conversationTokens: copilot.tokens(conversation) };
   });
   handle('copilot:sessions', () => Object.fromEntries([...hooks.sessions].map(([pane, s]) => [pane, s.sessionId])));
   handle('copilot:forget', (paneId) => hooks.forget(String(paneId)));
@@ -316,11 +329,80 @@ function registerIpc() {
   handle('open:external', (url) => {
     if (netguard.isSafeExternal(url)) shell.openExternal(url);
   });
-  handle('app:info', () => ({ version: VERSION, platform: process.platform, home: app.getPath('home') }));
+  handle('app:info', () => ({ version: VERSION, platform: process.platform, home: app.getPath('home'), copilot: findCopilot() }));
+  handle('pick:folder', async (title) => {
+    const r = await dialog.showOpenDialog(win, { title: String(title || 'Open Folder'), buttonLabel: 'Open', properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    addRecent(r.filePaths[0]);
+    return r.filePaths[0];
+  });
+  handle('recent:list', () => readRecent());
+  handle('recent:add', (p) => addRecent(String(p || '')));
   handle('confirm', async ({ message, detail, ok }) => {
     const r = await dialog.showMessageBox(win, { type: 'question', buttons: [String(ok || 'OK'), 'Cancel'], defaultId: 0, cancelId: 1, message: String(message), detail: String(detail || '') });
     return r.response === 0;
   });
+}
+
+/**
+ * Open Artifacts' "open agents' artifacts in the desktop app" setting, which Orchard's Settings shows as
+ * "Show pages Copilot opens in Orchard". Without it, a page Copilot opens goes to the browser. Open Artifacts
+ * lets only the person change it, from their app's settings: this runs when the person ticks the box.
+ * `on` undefined reads it. The request goes to the local daemon (127.0.0.1) only.
+ */
+async function oaOpenInOrchard(on) {
+  const home = process.env.OPEN_ARTIFACTS_HOME || path.join(os.homedir(), '.agents', 'open-artifacts');
+  let d;
+  try {
+    d = JSON.parse(fs.readFileSync(path.join(home, 'daemon.json'), 'utf8'));
+  } catch {
+    return { ok: false, error: 'Open Artifacts is not running yet.' };
+  }
+  const url = `${d.url}/api/open-artifacts.desktop.settings`;
+  if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+\//.test(url) || !d.token) return { ok: false, error: 'Open Artifacts gave an unexpected address.' };
+  const init = { method: on === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${d.token}`, 'content-type': 'application/json', 'x-open-artifacts-client': 'orchard' } };
+  if (on !== undefined) init.body = JSON.stringify({ openInDesktop: !!on });
+  try {
+    const r = await net.fetch(url, init); // scan:allow (Open Artifacts on this Mac, 127.0.0.1 only; the session's guard enforces it)
+    const j = await r.json().catch(() => ({}));
+    return r.ok ? { ok: true, on: j.openInDesktop === true } : { ok: false, error: j.message || `Open Artifacts answered ${r.status}` };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+}
+
+/** Where Copilot CLI is, looking in the usual places (apps opened from Finder get no PATH). */
+function findCopilot() {
+  const home = os.homedir();
+  const dirs = [...String(process.env.PATH || '').split(':'), '/opt/homebrew/bin', '/usr/local/bin', path.join(home, '.local', 'bin'), path.join(home, '.npm-global', 'bin'), path.join(home, '.volta', 'bin')];
+  for (const d of dirs) {
+    if (!d) continue;
+    const p = path.join(d, 'copilot');
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return p;
+    } catch {}
+  }
+  return null;
+}
+
+/** Folders you opened recently, newest first (only folders that still exist). */
+function readRecent() {
+  const list = store.read('recent.json', []);
+  return (Array.isArray(list) ? list : []).filter((p) => typeof p === 'string' && p !== os.homedir() && isDir(p)).slice(0, 8);
+}
+function addRecent(p) {
+  if (!p || !path.isAbsolute(p) || p === os.homedir() || !isDir(p)) return readRecent();
+  const list = [p, ...readRecent().filter((q) => q !== p)].slice(0, 8);
+  store.write('recent.json', list);
+  return list;
+}
+function isDir(p) {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 function lockDownContents() {
@@ -346,6 +428,30 @@ function testHooks() {
   if (!shot && !script && !process.env.ORCHARD_TEST_XSHOT) return;
   win.webContents.once('did-finish-load', async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Recording (macOS): frames of this window, artifact pages included, for a video of the run.
+    // The script names a screenshot by setting window.__orchardShot = 'name'.
+    const rec = process.env.ORCHARD_TEST_RECORD;
+    let recording = false;
+    if (rec && process.platform === 'darwin') {
+      fs.mkdirSync(path.join(rec, 'frames'), { recursive: true });
+      const wid = String(win.getMediaSourceId()).split(':')[1];
+      const cp = require('child_process');
+      const grab = (file) => new Promise((r) => cp.execFile('/usr/sbin/screencapture', ['-x', '-o', '-l', wid, file], () => r()));
+      recording = true;
+      (async () => {
+        let n = 0;
+        let lastShot = '';
+        while (recording && win && !win.isDestroyed()) {
+          const t = Date.now();
+          const file = path.join(rec, 'frames', `f${String(n++).padStart(5, '0')}.png`);
+          await grab(file);
+          let want = '';
+          try { want = await win.webContents.executeJavaScript('window.__orchardShot || ""'); } catch {}
+          if (want && want !== lastShot) { lastShot = want; await grab(path.join(rec, `${want.replace(/[^\w-]/g, '_')}.png`)); } // a fresh frame, after the change
+          await wait(Math.max(0, 300 - (Date.now() - t)));
+        }
+      })();
+    }
     if (process.env.ORCHARD_TEST_CLIP_URIS && typeof clipboard.writeBuffer === 'function') clipboard.writeBuffer('text/uri-list', Buffer.from(process.env.ORCHARD_TEST_CLIP_URIS));
     await wait(Number(process.env.ORCHARD_TEST_DELAY || 2500));
     let result = null;
@@ -366,6 +472,7 @@ function testHooks() {
     }
     if (process.env.ORCHARD_TEST_RESULT) fs.writeFileSync(process.env.ORCHARD_TEST_RESULT, JSON.stringify({ result, blocked }, null, 1));
     if (netlog) fs.writeFileSync(netlog, JSON.stringify(blocked));
+    if (recording) { await wait(1200); recording = false; await wait(500); }
     app.quit();
   });
 }
@@ -384,6 +491,8 @@ app.whenReady().then(() => {
   oa.on('state', (st) => send('oa:state', st));
   oa.on('changed', (e) => send('oa:changed', e));
   oa.on('wake', (e) => send('oa:wake', e));
+  // Copilot asked to open an artifact: Orchard shows it beside that Copilot (not in a browser).
+  oa.on('open', (e) => send('oa:open', e));
   ptys = new PtyManager({
     version: VERSION,
     env: { ORCHARD_EVENTS_DIR: EVENTS_DIR },

@@ -53,3 +53,21 @@ test('broken layouts from disk are rejected', () => {
   const ok = L.split(L.pane('a'), 'a', 'row', 'b');
   assert.deepStrictEqual(L.validate(ok), ok);
 });
+
+test('settings: the new-tab command is one line, the folder is current or home', () => {
+  const { cleanSettings } = require('../src/main/store.js');
+  assert.strictEqual(cleanSettings({ newTabCommand: '  copilot  ' }).newTabCommand, 'copilot');
+  assert.strictEqual(cleanSettings({ newTabCommand: 'ls\nrm -rf /' }).newTabCommand, '');
+  assert.strictEqual(cleanSettings({ newTabFolder: 'home' }).newTabFolder, 'home');
+  assert.strictEqual(cleanSettings({ newTabFolder: '/etc' }).newTabFolder, 'current');
+});
+
+test('an artifact pane goes along the right edge of the whole tab', () => {
+  let t = L.split(L.pane('a'), 'a', 'row', 'b');
+  t = L.addRight(t, 'v', 0.4);
+  assert.deepStrictEqual(L.panes(t), ['a', 'b', 'v']);
+  assert.ok(Math.abs(t.sizes[2] - 0.4) < 1e-9 && Math.abs(t.sizes.reduce((x, y) => x + y) - 1) < 1e-9);
+  const c = L.addRight(L.split(L.pane('a'), 'a', 'column', 'b'), 'v', 0.4);
+  assert.strictEqual(c.dir, 'row');
+  assert.deepStrictEqual(L.panes(c), ['a', 'b', 'v']);
+});

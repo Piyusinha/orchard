@@ -3,6 +3,8 @@
   const O = window.__orchard;
   const text = (p) => { const b = p.term.buffer.active; const out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join('\n'); };
   const res = {}; const log = (s) => console.log("E2E " + s);
+  // Orchard opens on the welcome screen: start with one tab.
+  if (!window.__orchard.S.tabs.length) { window.__orchard.run('newTab'); await wait(1200); }
   const first = O.S.panes.get(O.S.tabs[0].focus);
   window.orchard.pty.write(first.id, 'echo ready-$TERM_PROGRAM\r');
   await wait(800); log("step1");

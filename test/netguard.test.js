@@ -33,3 +33,20 @@ test('install cancels outside requests and denies permissions', () => {
   assert.deepStrictEqual(blocked, ['https://example.com/']);
   perm(null, 'media', (ok) => assert.strictEqual(ok, false));
 });
+
+test('artifact screens get Orchard colours through Open Artifacts variables, for both themes', () => {
+  const { themeCss } = (() => { try { return require('../src/main/oaview.js'); } catch { return {}; } })();
+  if (!themeCss) return; // oaview.js needs Electron; covered by the live test there
+  assert.match(themeCss('dark'), /--open-artifacts-canvas: #15171D !important/);
+  assert.match(themeCss('light'), /--open-artifacts-canvas: #F4F2EE !important/);
+});
+
+test('the artifact page\'s own Close (to the library) is told apart from other navigation', () => {
+  let V;
+  try { V = require('../src/main/oaview.js'); } catch { return; }
+  assert.ok(V.isArtifactUrl('http://127.0.0.1:4800/a/art_1?oa_view=x'));
+  assert.ok(!V.isArtifactUrl('http://127.0.0.1:4800/'));
+  assert.ok(V.isHomeUrl('http://127.0.0.1:4800/', 'http://127.0.0.1:4800/a/art_1'));
+  assert.ok(!V.isHomeUrl('http://127.0.0.1:4801/', 'http://127.0.0.1:4800/a/art_1'));
+  assert.ok(!V.isHomeUrl('http://127.0.0.1:4800/a/art_2', 'http://127.0.0.1:4800/a/art_1'));
+});

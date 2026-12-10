@@ -16,6 +16,12 @@ runs it reach this Mac only.
 
 No auto-updater, no crash reporter, no analytics.
 
+Orchard's main process makes one network request of its own: to Open Artifacts on this Mac
+(`http://127.0.0.1:<port>/api/open-artifacts.desktop.settings`, with the daemon's token from
+`~/.agents/open-artifacts/daemon.json`), to read or change "Show pages Copilot opens in Orchard" in Settings. It
+changes the setting only when you tick or untick that box; the address is checked to be 127.0.0.1 or localhost,
+and the session's network guard refuses anything else.
+
 ### Artifact pages
 
 Each page is a separate view (`src/main/oaview.js`) in its own session (`persist:orchard-artifacts`): sandboxed,

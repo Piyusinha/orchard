@@ -9,6 +9,8 @@
   const H = window.E2E_HOME;
   const text = (p) => { const b = p.term.buffer.active; const out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join('\n'); };
   const res = {};
+  // Orchard opens on the welcome screen: start with one tab.
+  if (!window.__orchard.S.tabs.length) { window.__orchard.run('newTab'); await wait(1200); }
   try {
     res.oaReady = await until(() => S.oa.state === 'ready', 90000);
     const tab = S.tabs[0];

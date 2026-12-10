@@ -2,7 +2,7 @@
 // Artifact pages inside Orchard. Each preview pane gets its own WebContentsView laid over the
 // pane's body. The pages load only from Open Artifacts on this Mac (127.0.0.1 and *.localhost),
 // in a session of their own that the network guard watches. They have no access to Orchard.
-const { WebContentsView, session, Menu, shell, clipboard } = require('electron');
+const { WebContentsView, session, Menu, shell, clipboard, webFrameMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -10,14 +10,84 @@ const netguard = require('./netguard.js');
 
 const PARTITION = 'persist:orchard-artifacts';
 
+/**
+ * Orchard's colours and fonts for Open Artifacts' own screens (the library, the bar around an artifact, comments),
+ * through the colour variables those screens use. It goes into the top page only: an artifact's own content is in
+ * a frame of its own and keeps its design.
+ */
+const PALETTES = {
+  dark: { canvas: '#15171D', surface: '#1F2127', 'surface-2': '#272A31', hover: '#ffffff10', line: '#ffffff17', 'line-strong': '#ffffff30', fg: '#E6E6E6', 'fg-muted': '#B4B7BE', 'fg-subtle': '#8B8F98', accent: '#4C8DF6', 'accent-fg': '#FFFFFF', 'accent-soft': '#4C8DF62e', danger: '#F26B5B', warning: '#E7A33E', success: '#7FC15E', select: '#5B9BFF' },
+  light: { canvas: '#F4F2EE', surface: '#FFFFFF', 'surface-2': '#F8F7F4', hover: '#0000000a', line: '#0000001a', 'line-strong': '#00000030', fg: '#191919', 'fg-muted': '#5E5E5E', 'fg-subtle': '#6B6B6B', accent: '#0A66C2', 'accent-fg': '#FFFFFF', 'accent-soft': '#0A66C21f', danger: '#B24020', warning: '#915907', success: '#057642', select: '#0A66C2' },
+};
+const BACKGROUND = { dark: '#15171D', light: '#F4F2EE' };
+function themeCss(theme) {
+  const p = PALETTES[theme] || PALETTES.dark;
+  const vars = Object.entries(p).map(([k, v]) => `--open-artifacts-${k}: ${v} !important;`).join(' ');
+  return `:root, :root[data-theme], :root:not([data-theme=light]) { color-scheme: ${theme === 'light' ? 'light' : 'dark'} !important; ${vars} --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif !important; --font-mono: "SF Mono", Menlo, monospace !important; }`;
+}
+
+/** An artifact's page (`/a/<id>`) of the local daemon. */
+function isArtifactUrl(url) {
+  try {
+    return /^\/a\/[A-Za-z0-9_-]+/.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+/** The daemon's library page: `/` on the same address as `from`. */
+function isHomeUrl(url, from) {
+  try {
+    const u = new URL(url);
+    return u.host === new URL(from).host && (u.pathname === '/' || u.pathname === '');
+  } catch {
+    return false;
+  }
+}
+
 class ArtifactViews {
   constructor({ win, log, onEvent }) {
     this.win = win;
     this.views = new Map(); // paneId -> { view, url, visible }
     this.onEvent = onEvent || (() => {});
+    this.theme = 'dark';
     this.ses = session.fromPartition(PARTITION);
     netguard.install(this.ses, log, { allow: ['clipboard-sanitized-write', 'fullscreen'] });
     this.ses.on('will-download', (_e, item) => this.download(item));
+  }
+
+  /** Orchard's theme for the artifact screens: 'dark' or 'light'. */
+  setTheme(theme) {
+    this.theme = theme === 'light' ? 'light' : 'dark';
+    for (const v of this.views.values()) {
+      v.view.setBackgroundColor(BACKGROUND[this.theme]);
+      this.applyTheme(v);
+    }
+  }
+
+  async applyTheme(v) {
+    const wc = v.view.webContents;
+    if (wc.isDestroyed() || !netguard.isAllowedUrl(wc.getURL())) return;
+    try {
+      if (v.cssKey) await wc.removeInsertedCSS(v.cssKey);
+      v.cssKey = await wc.insertCSS(themeCss(this.theme));
+    } catch {}
+    try {
+      for (const f of wc.mainFrame.framesInSubtree) if (f !== wc.mainFrame) this.themeFrame(f);
+    } catch {}
+  }
+
+  /** An editor inside an artifact (design, sheets, whiteboard) draws its toolbars with the same variables: give
+   *  them Orchard's colours too. A frame that does not use those variables (an artifact's own page) is left alone. */
+  themeFrame(frame) {
+    if (!frame || !netguard.isAllowedUrl(frame.url) || !/^https?:/.test(frame.url)) return;
+    const css = JSON.stringify(themeCss(this.theme));
+    frame.executeJavaScript(`(() => {
+      const uses = getComputedStyle(document.documentElement).getPropertyValue('--open-artifacts-canvas').trim();
+      if (!uses) return;
+      const sheet = window.__orchardSheet || (window.__orchardSheet = new CSSStyleSheet());
+      sheet.replaceSync(${css});
+      if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    })()`).catch(() => {});
   }
 
   owns(contents) {
@@ -67,13 +137,20 @@ class ArtifactViews {
         navigateOnDragDrop: false,
       },
     });
-    view.setBackgroundColor('#1a1a19');
+    view.setBackgroundColor(BACKGROUND[this.theme]);
     view.setVisible(false);
     const wc = view.webContents;
     wc.on('will-navigate', (ev, url) => {
       if (!netguard.isAllowedUrl(url)) {
         ev.preventDefault();
         if (netguard.isSafeExternal(url)) shell.openExternal(url);
+        return;
+      }
+      // The artifact page's own Close goes to the library. In Orchard it collapses the pane instead, keeping
+      // the artifact there for when you bring it back.
+      if (isArtifactUrl(wc.getURL()) && isHomeUrl(url, wc.getURL())) {
+        ev.preventDefault();
+        this.onEvent({ type: 'pageClose', paneId: id });
       }
     });
     wc.setWindowOpenHandler(({ url }) => {
@@ -84,6 +161,11 @@ class ArtifactViews {
     wc.on('page-title-updated', (_e, title) => this.onEvent({ type: 'title', paneId: id, title }));
     wc.on('did-fail-load', (_e, code, desc, url, isMain) => {
       if (isMain && code !== -3) this.onEvent({ type: 'failed', paneId: id, error: `${desc} (${code})`, url });
+    });
+    wc.on('dom-ready', () => { v.cssKey = null; this.applyTheme(v); });
+    wc.on('did-frame-finish-load', (_e, isMain, pid, rid) => {
+      if (isMain) return;
+      try { this.themeFrame(webFrameMain.fromId(pid, rid)); } catch {}
     });
     wc.on('did-finish-load', () => this.onEvent({ type: 'loaded', paneId: id, url: wc.getURL() }));
     // A page may take the keyboard when it loads. Unless you clicked into it, give the keyboard
@@ -118,6 +200,7 @@ class ArtifactViews {
       { label: 'Open in Browser', click: () => { const u = wc.getURL(); if (netguard.isAllowedUrl(u) && /^https?:/.test(u)) shell.openExternal(u); } },
       { type: 'separator' },
       { label: 'Zoom Pane', accelerator: 'Shift+CmdOrCtrl+Enter', click: () => this.onEvent({ type: 'cmd', paneId: id, name: 'zoomPane' }) },
+      { label: 'Collapse to the Side', accelerator: 'Alt+CmdOrCtrl+P', click: () => this.onEvent({ type: 'cmd', paneId: id, name: 'togglePreview' }) },
       { label: 'Close Preview', accelerator: 'CmdOrCtrl+W', click: () => this.onEvent({ type: 'cmd', paneId: id, name: 'closePane' }) },
     );
     Menu.buildFromTemplate(items).popup({ window: this.win });
@@ -175,4 +258,4 @@ class ArtifactViews {
   }
 }
 
-module.exports = { ArtifactViews, PARTITION };
+module.exports = { ArtifactViews, PARTITION, themeCss, isArtifactUrl, isHomeUrl };

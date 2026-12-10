@@ -35,6 +35,18 @@ installing Copilot CLI to add it. Start new Copilot sessions after installing: h
 Update: `git pull && ./install.sh`. Remove: `./install.sh --uninstall` (removes the app and everything in the
 table above; your artifacts stay in each project's `artifacts/` folder; add `--purge` to delete settings).
 
+## Getting started
+
+Orchard opens on a welcome screen: **Start Copilot in a folder** (⇧⌘O), **Open a terminal** (⌘T) or **Open a
+folder** (⌘O), plus your recent folders. Each tab is a folder; each pane in a tab is a terminal.
+
+The toolbar at the top does everything without shortcuts: **✦ Copilot** (a Copilot beside this pane), **Split**,
+**Artifacts**, **Memory**, **Connect**, **Search and commands** (⌘K), **?** (all shortcuts) and **⚙** (Settings).
+Hover a button to see its shortcut.
+
+**A command for every new tab:** Settings (⚙ or ⌘,) › New tabs › "Run this command when a new tab opens", for
+example `copilot`. New tabs can also open in your home folder instead of the current pane's folder.
+
 ## Paste and drop, like Terminal
 
 | You paste or drop | Orchard types |
@@ -48,6 +60,8 @@ table above; your artifacts stay in each project's `artifacts/` folder; add `--p
 
 | | |
 |---|---|
+| Start Copilot in a folder | ⇧⌘O |
+| Open a folder | ⌘O |
 | New tab | ⌘T |
 | Go to tab | ⌘1 … ⌘9, ⌃Tab |
 | Split right / down | ⌘D / ⇧⌘D |
@@ -58,7 +72,7 @@ table above; your artifacts stay in each project's `artifacts/` folder; add `--p
 | Copy / paste | ⌘C / ⌘V |
 | Copy last reply | ⇧⌘C |
 | Send selection to another pane | ⌥⌘S (or right-click) |
-| Save selection to memory | ⇧⌘M |
+| Save to memory (selection, or Copilot's last reply) | ⇧⌘M |
 | Find in pane | ⌘F, ⌘G, ⇧⌘G |
 | Clear pane | ⇧⌘K |
 | Tab that needs you | ⇧⌘U |
@@ -72,7 +86,9 @@ table above; your artifacts stay in each project's `artifacts/` folder; add `--p
 | Connect session | ⌥⌘L |
 | Settings / all shortcuts | ⌘, / ⌘/ |
 
-Right-click a pane for Copy, Paste, Send Selection to, Save to Memory, Split, Zoom, Clear and Close. Right-click
+Hover a pane (in a tab with more than one) for **–** (collapse it to a strip; click the strip to bring it back) and **✕**
+(close it). Right-click a pane for Copy, Paste, Send Selection to, Save to Memory, Connect, Split, Zoom, Collapse, Clear
+and Close. Right-click
 an artifact page for Back, Reload, Library, Open in Browser, Zoom and Close.
 
 ## Artifacts beside Copilot
@@ -84,12 +100,32 @@ updates live. The keyboard stays in your terminal until you click the page.
 - Comment on the page or press **Ask Copilot**: if Copilot is busy, it reads the comment when its turn ends; if it
   is idle, Orchard puts a short note at its prompt for you to send with Enter.
 - Export (PDF, PPTX, PNG…) saves to Downloads.
-- ⌥⌘P shows or hides the newest artifact of the focused Copilot; ⌥⌘A opens the library of all of them.
+- ⌥⌘P (or **Artifacts** in the toolbar) shows the newest artifact of the focused Copilot, or collapses the artifact pane
+  to a thin strip on the right so the terminals get the room; click the strip or ⌥⌘P again to bring it back. ⇥ in the
+  page's own ✕ collapses it; right-click › Close Preview (or ⌘W) closes it. A green dot on the strip means the
+  artifact changed while collapsed.
+- When an artifact opens, the tab's other panes fold into thin strips (the Copilot it belongs to stays open), and
+  they come back when the artifact is collapsed or closed. Click a strip to open that pane. Right-click › Collapse
+  Pane folds any pane by hand. Settings › "When an artifact opens, collapse the tab's other panes" turns it off.
+- Pages update live: as Copilot writes the files, the page changes in place.
+- ⌥⌘A opens the library of all of them.
+- An artifact can be any HTML page (the Page type), a report or dashboard (Data), slides, a doc, a design, a sheet,
+  a whiteboard, or a type of your own. Pages reach this Mac only, so charts, fonts and pictures must be in the page.
+- Settings › "Show pages Copilot opens in Orchard, not in the browser": when Copilot opens a page, it shows here.
 - The pages come from Open Artifacts running on this Mac (127.0.0.1). They cannot reach the internet.
+
+### Who can reach the artifact pages
+
+Open Artifacts listens on 127.0.0.1 only: other computers cannot reach it. Web pages in your browser cannot read
+it (no CORS headers; a request with another host name is refused, so DNS rebinding fails), and changes need its
+token. Programs you run on this Mac as yourself can read your artifacts, as they can read your files. Run
+`~/.orchard/bin/open-artifacts config set share.enabled false` once in Terminal to turn web sharing off; Orchard's
+guard refuses every outside connection from Open Artifacts either way.
 
 ## Connect sessions
 
-⌥⌘L in a Copilot pane. Pick another Copilot pane (or a new one beside it), then what it gets:
+⌥⌘L, **Connect** in the toolbar, or right-click a Copilot pane. Pick another Copilot pane (or a new one beside it),
+then what it gets:
 
 - **A handoff:** its last reply, plus the project's memory only when the other session works in another folder
   (otherwise Copilot already loads that memory, and sending it again would only cost tokens).
@@ -102,8 +138,10 @@ pill on each pane shows the link; ✕ ends it.
 ## Memory (ck)
 
 ⌥⌘M opens the memory drawer for the focused pane's folder: what Copilot gets when it starts there (with its token
-cost), rules ck proposes for your yes or no, and search across your notes. ⇧⌘M saves selected text as a decision,
-note, plan or person. ⌘K searches memory too once you type three letters.
+cost), rules ck proposes for your yes or no, search across your notes, and **＋ Save a note**. ⇧⌘M saves the selected
+text, or with nothing selected Copilot's last reply, as a decision, note, plan or person; you can edit it first.
+Inside Copilot the mouse belongs to Copilot: hold ⌥ while dragging to select text. ⌘K searches memory too once you
+type three letters.
 
 ## Tabs tell you what Copilot is doing
 
@@ -154,9 +192,9 @@ npm run scan     # security scan
 
 ## Tested
 
-On Linux in a virtual display (the build machine has no Mac):
+On Linux in a virtual display:
 
-- 34 unit tests: paste escaping, clipboard reading, split layout, arrow navigation, the network guards (window,
+- 36 unit tests: paste escaping, clipboard reading, split layout, arrow navigation, the network guards (window,
   artifact pages, Open Artifacts), terminals, memory, the pane hook, Copilot transcripts, the Open Artifacts bridge.
 - `test/e2e/run.sh`: the packaged app with the real terminal driver (splits, focus, send, zoom, tabs, find, exit
   codes, shortcuts, closing).
@@ -165,7 +203,15 @@ On Linux in a virtual display (the build machine has no Mac):
   (handoff, stay connected, a reply forwarded, disconnect), ⌘K (artifacts, memory, empty), the memory drawer
   (context, search, a note), show/hide artifacts, all under strace: every connection went to 127.0.0.1.
 
-**Not yet tested on a Mac, or with a signed-in Copilot.** The Copilot sessions in the test are stand-ins that run
-the same hook. Clipboard paste could not be exercised in the virtual display, so files-and-pictures paste is covered
-by unit tests only. Please try first: ⌘V with a Finder copy and a screenshot, then `/open-artifacts slides …` in
-Copilot.
+On a Mac (macOS 27, Apple silicon) with a signed-in Copilot CLI 1.0.124 and the real Open Artifacts:
+
+- `test/e2e/live-mac.sh`: the built app, recorded to a video with a screenshot per step. Welcome screen, Settings,
+  a command run in a new tab, real Copilot prompts, the tab's working and Copilot marks, Save to memory (from
+  Copilot's last reply), the memory drawer, a second Copilot, Connect (handoff, stay connected, a reply forwarded,
+  disconnect), an artifact Copilot makes opening beside it, the library, deleted and empty artifact states, ⌘K,
+  shortcuts, and back to the welcome screen. It uses a throwaway Orchard profile and ck vault and pauses your ck hooks
+  while it runs. About six short Copilot prompts.
+- `test/e2e/states-mac.sh`: the artifact pane while Open Artifacts is missing, starting and failed.
+
+Still to try by hand: ⌘V with a Finder copy and a screenshot (macOS lets a script write the clipboard but not
+read it, so paste needs a real key press), and commenting on an artifact page.

@@ -1,7 +1,7 @@
 {
   "name": "orchard",
   "productName": "Orchard",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A Mac terminal for many Copilot CLI sessions: tabs, splits, paste like Terminal, memory and artifacts.",
   "private": true,
   "license": "MIT",

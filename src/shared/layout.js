@@ -30,6 +30,15 @@ function split(node, id, dir, newId) {
   return { ...node, children: node.children.map((c) => split(c, id, dir, newId)) };
 }
 
+/** Add pane `newId` along the right edge of the whole tab, taking `share` of its width. */
+function addRight(node, newId, share = 0.4) {
+  if (!node) return pane(newId);
+  if (node.type === 'split' && node.dir === 'row') {
+    return { ...node, children: [...node.children, pane(newId)], sizes: [...node.sizes.map((x) => x * (1 - share)), share] };
+  }
+  return { type: 'split', dir: 'row', children: [node, pane(newId)], sizes: [1 - share, share] };
+}
+
 /** Remove pane `id`; its space goes to its neighbours. Returns null when nothing is left. */
 function remove(node, id) {
   if (!node) return null;
@@ -146,4 +155,4 @@ function validate(node, depth = 0) {
   return kids.every(Boolean) ? node : null;
 }
 
-module.exports = { pane, panes, split, remove, resize, rects, neighbor, cycle, mapPanes, validate };
+module.exports = { pane, panes, split, addRight, remove, resize, rects, neighbor, cycle, mapPanes, validate };
