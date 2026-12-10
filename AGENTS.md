@@ -8,14 +8,17 @@ the network rules.
 
 ## Installing Orchard on this Mac
 
-When the person asks you to install or set up Orchard, follow these steps in order. Stop and
-report if a step fails; do not work around a failure by changing files in this repository.
+When the person asks you to install, update or set up Orchard, follow these steps in order. Stop
+and report if a step fails; do not work around a failure by changing files in this repository.
 
 Rules for the whole install:
 
 - Never use `sudo`. Everything installs into the person's home folder.
 - Do not use `--system` unless the person asks for /Applications.
 - Do not edit `package.json`, `package-lock.json` or anything under `scripts/` to make a step pass.
+- Do not run the tests in `test/e2e/` (`live-mac.sh`, `states-mac.sh`, `run.sh`, `features.sh`)
+  unless the person asks: they run real Copilot prompts, pause ck and open windows.
+- Do not change Open Artifacts settings or Orchard's security settings on the person's behalf.
 - Show the person the output of each check, briefly.
 
 ### 1. Check the Mac
@@ -24,10 +27,15 @@ Rules for the whole install:
 ./install.sh --check
 ```
 
-It needs macOS 12+, Xcode Command Line Tools, Node.js 22.18+, npm, git, python3 and 1.5 GB free.
-For each line marked `missing`, tell the person the `fix:` command it prints and wait for them
-to run it. `xcode-select --install` opens a dialog only the person can click, and installing
-Node may need their Homebrew. Lines marked `optional` (Copilot CLI, ck) do not block the build.
+It needs macOS 12+, Xcode Command Line Tools, Node.js 22.18+ (an LTS version: 22, 24 or 26),
+npm, git, python3 and 1.5 GB free. For each line marked `missing`, tell the person the `fix:`
+command it prints and wait for them to run it. `xcode-select --install` opens a dialog only the
+person can click, and installing Node may need their Homebrew. Lines marked `optional` (Copilot
+CLI, ck) do not block the build.
+
+If Orchard is open (`pgrep -xf "$HOME/Applications/Orchard.app/Contents/MacOS/Orchard"` prints a
+number), ask the person to quit it (⌘Q) before step 3. Do not quit it for them: programs running
+in its panes would stop.
 
 ### 2. Memory kit (ck), if it is not installed yet
 
@@ -48,7 +56,8 @@ cd - && rm -rf ~/.orchard-tmp
 
 If the dry run lists any line starting with `SKIP`, tell the person: a skill folder with that
 name already exists and ck leaves it alone. Ask before going on if they want a different vault
-folder than `~/ai-memory` (pass `--vault <folder>`).
+folder than `~/ai-memory` (pass `--vault <folder>`). On a company laptop the vault must not be in
+a cloud-synced folder (iCloud Drive, Dropbox, OneDrive).
 
 ### 3. Build, test and install Orchard
 
@@ -58,10 +67,17 @@ From the root of this repository:
 ./install.sh
 ```
 
-It runs seven steps: `npm ci`, a rebuild of node-pty for Electron, the build, `npm test`, the
-security scan (`npm run scan`), packaging Orchard.app, and `scripts/setup.mjs`, which sets up
-Open Artifacts, the pane hook and Copilot's `open-artifacts` MCP server and skill. It takes a
-few minutes. Run it with a long timeout (10 minutes).
+It builds Orchard on this Mac, in seven steps: `npm ci` (downloads the npm packages and Electron
+from GitHub), a rebuild of node-pty for Electron, the build, `npm test`, the security scan
+(`npm run scan`), packaging Orchard.app, and `scripts/setup.mjs`, which sets up Open Artifacts,
+the pane hook and Copilot's `open-artifacts` MCP server and skill. It takes a few minutes. Run it
+with a long timeout (10 minutes).
+
+What a good run shows:
+
+- `npm test`: every test passes (`ℹ fail 0`).
+- `npm run scan`: ends with `PASSED`.
+- The last lines: `Installed ~/Applications/Orchard.app`.
 
 Expected output that is not a problem (do not stop or try to fix these):
 
@@ -73,6 +89,9 @@ Expected output that is not a problem (do not stop or try to fix these):
 Known problems:
 
 - **"Orchard is open. Quit it (⌘Q)"**: ask the person to quit Orchard, then run it again.
+- **Making Orchard.app fails with `HTTPError: Response code 504` (or 502) for
+  `.../electron/releases/download/.../SHASUMS256.txt`**: a passing GitHub hiccup while checking
+  Electron's checksum. Wait a minute and run `./install.sh` again.
 - **npm or the Electron download fails** (company proxy or registry): tell the person the exact
   error. They may need their company's npm registry or proxy settings. Do not switch registries
   yourself.
@@ -94,15 +113,27 @@ When `./install.sh` prints `Installed ~/Applications/Orchard.app`, tell the pers
 2. Quit every running Copilot session and start new ones: hooks load when a session starts.
 3. Open Orchard: `open ~/Applications/Orchard.app`. If macOS blocks it (company device
    management), right-click Orchard.app in Finder and choose Open, or ask IT.
-4. Try first: ⌘V with copied text, a file copied in Finder and a screenshot, then in a Copilot
-   pane `/open-artifacts slides about anything`. Paste can only be checked by a person pressing
-   ⌘V: macOS may block clipboard reads that a script makes, so do not test paste by script.
-   If macOS asks whether Orchard may paste from other apps, the person should allow it.
+4. Try ⌘V with copied text, a file copied in Finder and a screenshot, and drag a file onto a
+   pane; then in a Copilot pane `/open-artifacts slides about anything`. Paste can only be
+   checked by a person pressing ⌘V, so do not test paste by script.
 5. The first time Copilot runs `ck`, choose "Yes, and don't ask again".
+
+On a company laptop, also tell the person:
+
+- Sign in to Copilot with the company GitHub account (Copilot Business or Enterprise), not a
+  personal one: everything Copilot sees goes to GitHub under that account.
+- Orchard's defaults keep artifacts on this Mac: pages Copilot opens show in Orchard (Settings,
+  on), and LAN sharing is off (Settings › "Allow sharing artifacts on my local network"). Leave
+  LAN sharing off on company networks.
+- Do not pick "Allow all tools" in Settings › Copilot: Copilot would then run tools without
+  asking, and instructions hidden in a repository could make it send files out.
+- ck sends conversation excerpts to Copilot to write notes, stored in `~/ai-memory`. If the
+  company does not allow that: `~/.copilot/ck/bin/ck config extract_enabled false`.
 
 ### Update and remove
 
-- Update: `git pull && ./install.sh`
+- Update: ask the person to quit Orchard, then `git pull && ./install.sh`. This also updates the
+  pane hook in `~/.orchard/bin`.
 - Remove: `./install.sh --uninstall` (add `--purge` to also delete settings). Remove ck with
   `~/.copilot/ck/bin/ck uninstall`; notes in the vault are kept.
 
@@ -110,15 +141,28 @@ When `./install.sh` prints `Installed ~/Applications/Orchard.app`, tell the pers
 
 ```sh
 npm ci && npx electron-rebuild -f -w node-pty
-npm start        # build and run
+npm start        # build and run from source (test hooks work here)
 npm test         # unit tests (node --test)
 npm run scan     # security scan; must pass
+ORCHARD_TEST_BUILD=1 node scripts/package.mjs   # a test build in out/test (for test/e2e/*-mac.sh)
 ```
 
 - Orchard's own code must not reach the internet. No `fetch`, sockets, or outside URLs in
-  `src/` (the scan fails on them). The window CSP stays `default-src 'none'; connect-src 'none'`.
+  `src/` (the scan fails on them). The one exception is the request to Open Artifacts on
+  127.0.0.1 in `oaOpenInOrchard` (marked `scan:allow`). The window CSP stays
+  `default-src 'none'; connect-src 'none'`.
 - IPC handlers in `src/main/main.js` go through `handle()` / `on()`, which accept calls only
   from Orchard's own page. New renderer features go through `src/preload/preload.js`.
 - Artifact pages (`src/main/oaview.js`) stay sandboxed with no preload.
-- The pane hook (`src/hooks/orchard-hook.sh`) must never write prompt text.
-- Add or update tests in `test/` for anything in `src/main/` or `src/shared/`.
+- The pane hook (`src/hooks/orchard-hook.sh`) writes only the session id, transcript path and
+  folder. It must never write a prompt or any other field of Copilot's hook input.
+- Paste uses the standard Paste command (`role: 'paste'`) and the window's paste event
+  (`pasteEvent` in `app.js`). Newer macOS refuses a clipboard read from the main process that
+  does not come from a real paste, so do not move paste back to `clipboard.read*` in main.
+- The installed app keeps test hooks off (only `ORCHARD_TEST_BUILD=1` builds or running from
+  source have them) and Electron's RunAsNode, NODE_OPTIONS and inspector fuses off; it refuses
+  to start with remote debugging. Do not weaken these; the scan checks them.
+- Open Artifacts' servers stay on 127.0.0.1 (`src/oa/oa-guard.mjs`); LAN sharing works only when
+  the person allows it in Settings.
+- Add or update tests in `test/` for anything in `src/main/`, `src/shared/`, `src/oa/` or
+  `src/hooks/`.
