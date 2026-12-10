@@ -40,6 +40,7 @@ const DEFAULT_SETTINGS = {
   nudgeOnComments: true,
   connectLimit: 5,
   newTabCommand: '',
+  copilotCommand: 'copilot',
   newTabFolder: 'current',
 };
 
@@ -51,6 +52,7 @@ function cleanSettings(s) {
   if (Number.isFinite(s.fontSize)) out.fontSize = Math.min(32, Math.max(8, Math.round(s.fontSize)));
   if (Number.isFinite(s.scrollback)) out.scrollback = Math.min(200000, Math.max(1000, Math.round(s.scrollback)));
   if (typeof s.newTabCommand === 'string' && s.newTabCommand.length <= 500 && !/[\r\n]/.test(s.newTabCommand)) out.newTabCommand = s.newTabCommand.trim();
+  if (typeof s.copilotCommand === 'string' && s.copilotCommand.trim() && s.copilotCommand.length <= 500 && !/[\r\n]/.test(s.copilotCommand)) out.copilotCommand = s.copilotCommand.trim();
   if (s.newTabFolder === 'current' || s.newTabFolder === 'home') out.newTabFolder = s.newTabFolder;
   if (Number.isFinite(s.connectLimit)) out.connectLimit = Math.min(20, Math.max(1, Math.round(s.connectLimit)));
   for (const k of ['restoreTabs', 'resumeCopilot', 'dimInactivePanes', 'notifyWhenNeeded', 'optionIsMeta', 'autoOpenArtifacts', 'collapseForArtifacts', 'nudgeOnComments']) {

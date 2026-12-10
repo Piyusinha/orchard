@@ -71,3 +71,11 @@ test('an artifact pane goes along the right edge of the whole tab', () => {
   assert.strictEqual(c.dir, 'row');
   assert.deepStrictEqual(L.panes(c), ['a', 'b', 'v']);
 });
+
+test('settings: the Copilot command is one line and never empty', () => {
+  const { cleanSettings } = require('../src/main/store.js');
+  assert.strictEqual(cleanSettings({}).copilotCommand, 'copilot');
+  assert.strictEqual(cleanSettings({ copilotCommand: ' copilot --continue ' }).copilotCommand, 'copilot --continue');
+  assert.strictEqual(cleanSettings({ copilotCommand: '' }).copilotCommand, 'copilot');
+  assert.strictEqual(cleanSettings({ copilotCommand: 'copilot\nrm -rf ~' }).copilotCommand, 'copilot');
+});

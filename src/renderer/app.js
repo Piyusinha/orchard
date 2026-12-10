@@ -60,6 +60,8 @@ const focusedPane = () => {
 };
 const basename = (p) => (p ? p.replace(/\/+$/, '').split('/').pop() || '/' : '');
 const isPreview = (p) => p && p.kind === 'preview';
+/** The command Orchard types to start Copilot (Settings › Copilot command). */
+const copilotCommand = () => (S.settings && S.settings.copilotCommand) || 'copilot';
 const isCopilot = (p) => !isPreview(p) && (p.proc === 'copilot' || !!p.sessionId || /copilot/i.test(p.title || ''));
 const isHome = (dir) => !dir || dir.replace(/\/+$/, '') === S.home.replace(/\/+$/, '');
 /** A folder as you would say it: "Home" for your home folder, else its own name. */
@@ -232,7 +234,7 @@ function newTab({ cwd, focus = true, copilot = false, command } = {}) {
   $('#tabs').append(tab.view);
   const here = focusedPane() && !isPreview(focusedPane()) ? focusedPane().cwd : '';
   const base = cwd || (S.settings.newTabFolder === 'home' ? S.home : here) || S.home;
-  const p = makePane(tab, { cwd: base, startCommand: copilot ? 'copilot' : command !== undefined ? command : S.settings.newTabCommand || '' });
+  const p = makePane(tab, { cwd: base, startCommand: copilot ? copilotCommand() : command !== undefined ? command : S.settings.newTabCommand || '' });
   tab.tree = L.pane(p.id);
   tab.focus = p.id;
   S.tabs.push(tab);
@@ -645,7 +647,7 @@ function renderChrome() {
 
 // ---------- toolbar: everything you would otherwise need a shortcut for
 const TOOLS = [
-  ['copilot', '✦', 'Copilot', 'Start Copilot in a pane beside this one', '⌥⌘N', 'newCopilot'],
+  ['copilot', '✦', 'Copilot', 'Start Copilot in a new pane beside this one, in the same folder', '⇧⌘N', 'newCopilot'],
   ['split', '◫', 'Split', 'Split this pane: right ⌘D, down ⇧⌘D', '⌘D', 'splitRight'],
   ['artifacts', '▦', 'Artifacts', 'Show or collapse the slides, docs and pages Copilot made', '⌥⌘P', 'togglePreview'],
   ['memory', '◆', 'Memory', 'What Copilot remembers about this folder', '⌥⌘M', 'memory'],
@@ -688,7 +690,7 @@ async function drawWelcome() {
       big('▢', 'Open a folder…', 'A shell in the folder you pick.', '⌘O', () => run('openFolder'))),
     h('section', {}, h('h3', { text: 'Recent folders' }), h('div', { class: 'wrecent' }, recentRows)),
     h('section', {}, h('h3', { text: 'Five shortcuts worth learning' }), h('div', { class: 'wkeys' },
-      [['⌘K', 'Search and every command'], ['⌘T', 'New tab'], ['⌘D', 'Split the pane'], ['⌥⌘N', 'Copilot beside this pane'], ['⌘/', 'All shortcuts']].map(([k, t]) => h('div', { class: 'wkey' }, h('kbd', { text: k }), h('span', { text: t }))))),
+      [['⌘K', 'Search and every command'], ['⌘T', 'New tab'], ['⌘D', 'Split the pane'], ['⇧⌘N', 'Copilot beside this pane'], ['⌘/', 'All shortcuts']].map(([k, t]) => h('div', { class: 'wkey' }, h('kbd', { text: k }), h('span', { text: t }))))),
     h('div', { class: 'wstats' },
       status(!!info.copilot, info.copilot ? 'Copilot CLI: found' : 'Copilot CLI: not found', info.copilot ? '' : 'brew install copilot-cli'),
       status(!!mem.installed, mem.installed ? `Memory: ck ${mem.version || ''}` : 'Memory: not set up', mem.installed ? '' : 'install the copilot-memory-kit'),
@@ -719,7 +721,7 @@ function renameTab(t = activeTab()) {
 const SHORTCUTS = [
   ['Tabs and panes', [['Start Copilot in a folder', '⇧⌘O'], ['Open a folder', '⌘O'], ['New tab', '⌘T'], ['Go to tab 1–9', '⌘1 … ⌘9'], ['Tab that needs you', '⇧⌘U'], ['Split right', '⌘D'], ['Split down', '⇧⌘D'], ['Move between panes', '⌥⌘ ←↑↓→'], ['Next / previous pane', '⌘] / ⌘['], ['Zoom pane', '⇧⌘↩'], ['Restart pane', '⌘R'], ['Close pane', '⌘W'], ['Close tab', '⌥⌘W']]],
   ['Copy and send', [['Copy', '⌘C'], ['Paste (text, files, pictures)', '⌘V'], ['Copy last reply', '⇧⌘C'], ['Send selection to…', '⌥⌘S'], ['Find in pane', '⌘F'], ['Clear pane', '⇧⌘K']]],
-  ['Copilot, artifacts, memory', [['Command palette', '⌘K'], ['New Copilot pane', '⌥⌘N'], ['Show or collapse artifacts', '⌥⌘P'], ['Artifact library', '⌥⌘A'], ['Reload artifact', '⌥⌘R'], ['Memory', '⌥⌘M'], ['Save to memory', '⇧⌘M'], ['Connect session', '⌥⌘L'], ['Bigger / smaller text', '⌘= / ⌘-'], ['Settings', '⌘,'], ['All shortcuts', '⌘/']]],
+  ['Copilot, artifacts, memory', [['Command palette', '⌘K'], ['New Copilot pane, same folder', '⇧⌘N'], ['Show or collapse artifacts', '⌥⌘P'], ['Artifact library', '⌥⌘A'], ['Reload artifact', '⌥⌘R'], ['Memory', '⌥⌘M'], ['Save to memory', '⇧⌘M'], ['Connect session', '⌥⌘L'], ['Bigger / smaller text', '⌘= / ⌘-'], ['Settings', '⌘,'], ['All shortcuts', '⌘/']]],
 ];
 function showShortcuts() {
   sheet((panel) => {
@@ -772,6 +774,11 @@ function showSettings() {
     cmd.addEventListener('change', saveCmd);
     cmd.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveCmd(); cmd.blur(); } });
     const preset = (label, value) => h('button', { class: 'preset', type: 'button', text: label, onclick: () => { cmd.value = value; saveCmd(); } });
+    const copCmd = h('input', { type: 'text', value: s.copilotCommand, placeholder: 'copilot', 'aria-label': 'Copilot command', spellcheck: 'false' });
+    const saveCop = () => api.settings.set('copilotCommand', copCmd.value.trim() || 'copilot');
+    copCmd.addEventListener('change', saveCop);
+    copCmd.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveCop(); copCmd.blur(); } });
+    const copPreset = (label, value) => h('button', { class: 'preset', type: 'button', text: label, onclick: () => { copCmd.value = value; saveCop(); } });
     panel.classList.add('settings');
     panel.append(h('h2', { text: 'Settings' }),
       h('h3', { text: 'New tabs' }),
@@ -779,6 +786,9 @@ function showSettings() {
       h('label', {}, 'Run this command when a new tab opens', cmd),
       h('div', { class: 'presets' }, h('span', { text: 'Quick picks:' }), preset('Nothing', ''), preset('Copilot', 'copilot'), preset('Copilot, resume last session', 'copilot --continue'), preset('git status', 'git status')),
       h('div', { class: 'sub', text: 'It runs in the new tab’s shell as if you typed it. Restored tabs and split panes do not run it.' }),
+      h('h3', { text: 'Copilot' }),
+      h('label', {}, 'Command that starts Copilot (⇧⌘N, the ✦ Copilot button, Start Copilot in a folder)', copCmd),
+      h('div', { class: 'presets' }, h('span', { text: 'Quick picks:' }), copPreset('copilot', 'copilot'), copPreset('Resume last session', 'copilot --continue'), copPreset('Allow all tools', 'copilot --allow-all-tools')),
       h('h3', { text: 'Look' }),
       h('label', {}, 'Theme', theme), h('label', {}, 'Text size', size),
       h('h3', { text: 'Window' }),
@@ -1304,7 +1314,7 @@ function newCopilotPane(from = focusedPane(), dir = 'row') {
   tab.tree = L.split(tab.tree, (src || from).id, dir, p.id);
   tab.focus = p.id;
   renderTab(tab);
-  const start = () => (p.alive ? api.pty.write(p.id, 'copilot\r') : setTimeout(start, 150));
+  const start = () => (p.alive ? api.pty.write(p.id, `${copilotCommand()}\r`) : setTimeout(start, 150));
   setTimeout(start, 300);
   requestAnimationFrame(() => requestAnimationFrame(() => focusPaneId(p.id)));
   saveSoon();
@@ -1533,7 +1543,7 @@ async function drawDrawerBody(body, cwd) {
 // ---------- command palette (⌘K)
 const COMMANDS = [
   ['Start Copilot in a folder…', '⇧⌘O', 'copilotInFolder'], ['Open a folder…', '⌘O', 'openFolder'],
-  ['New tab', '⌘T', 'newTab'], ['New Copilot pane', '⌥⌘N', 'newCopilot'], ['Split right', '⌘D', 'splitRight'], ['Split down', '⇧⌘D', 'splitDown'],
+  ['New tab', '⌘T', 'newTab'], ['New Copilot pane, same folder', '⇧⌘N', 'newCopilot'], ['Split right', '⌘D', 'splitRight'], ['Split down', '⇧⌘D', 'splitDown'],
   ['Show or collapse artifacts', '⌥⌘P', 'togglePreview'], ['Artifact library', '⌥⌘A', 'library'], ['Memory', '⌥⌘M', 'memory'], ['Connect session…', '⌥⌘L', 'connect'], ['Disconnect sessions', '', 'disconnect'],
   ['Send selection to…', '⌥⌘S', 'sendSelection'], ['Save to memory…', '⇧⌘M', 'saveToMemory'], ['Copy last reply', '⇧⌘C', 'copyLastOutput'],
   ['Zoom pane', '⇧⌘↩', 'zoomPane'], ['Find in pane', '⌘F', 'find'], ['Clear pane', '⇧⌘K', 'clear'], ['Rename tab…', '', 'renameTab'], ['Restart pane', '⌘R', 'restartPane'],

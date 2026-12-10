@@ -78,7 +78,7 @@ example `copilot`. New tabs can also open in your home folder instead of the cur
 | Tab that needs you | ⇧⌘U |
 | Text size | ⌘= ⌘- ⌘0 |
 | Command palette | ⌘K |
-| New Copilot pane | ⌥⌘N |
+| New Copilot pane, same folder | ⇧⌘N (or ⌥⌘N) |
 | Show / hide artifacts | ⌥⌘P |
 | Artifact library | ⌥⌘A |
 | Reload artifact | ⌥⌘R |
