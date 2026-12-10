@@ -123,6 +123,12 @@ const must = [
   [/will-navigate[\s\S]*isAllowedUrl/, oaview, 'artifact pages: may not navigate off this Mac'],
 ];
 if (/preload/.test(oaview)) fail('artifact pages get a preload');
+const pkgScript = readFileSync(join(root, 'scripts/package.mjs'), 'utf8');
+const hookScript = readFileSync(join(root, 'src/hooks/orchard-hook.sh'), 'utf8');
+(/if \(!TEST_BUILD\) return;/.test(main) ? ok : fail)('test hooks work only in a test build');
+(/remote-debugging-/.test(main) && /app\.exit\(1\)/.test(main) ? ok : fail)('the installed app refuses remote debugging and an inspector');
+for (const fuse of ['RunAsNode]: false', 'EnableNodeOptionsEnvironmentVariable]: false', 'EnableNodeCliInspectArguments]: false']) (pkgScript.includes(fuse) ? ok : fail)(`Electron fuse ${fuse.replace(']:', ':')}`);
+(/payload="\{\\"sessionId/.test(hookScript) && !/payload=\$\(head/.test(hookScript) ? ok : fail)('the pane hook writes only session id, transcript path and folder (never a prompt)');
 for (const [re, text, label] of must) (re.test(text) ? ok : fail)(label);
 if (/autoUpdater|crashReporter\.start|analytics|telemetry/i.test(main)) fail('updater, crash reporter or telemetry found in main.js');
 else ok('no updater, crash reporter or telemetry');

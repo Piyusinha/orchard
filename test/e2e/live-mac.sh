@@ -10,7 +10,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT="$PWD"
-APP="${1:-$ROOT/out/Orchard-darwin-arm64/Orchard.app}"
+APP="${1:-$ROOT/out/test/Orchard-darwin-$(uname -m | sed 's/x86_64/x64/')/Orchard.app}"
+# Test hooks work only in a test build: make one when it is missing.
+[ -d "$APP" ] || ORCHARD_TEST_BUILD=1 node scripts/package.mjs >/dev/null
 OUT="${ORCHARD_LIVE_OUT:-$ROOT/out/live-test/$(date +%Y%m%d-%H%M%S)}"
 LIVE="$HOME/.orchard/live-test"
 EMPTY="$OUT/empty-folder"

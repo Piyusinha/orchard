@@ -19,8 +19,18 @@ const blocked = [];
 
 // Before anything loads: no background traffic from Chromium.
 netguard.quietChromium(app);
+
+// Test hooks (ORCHARD_TEST_*) work only in a test build (scripts/package.mjs with ORCHARD_TEST_BUILD=1,
+// which leaves a marker in Resources) or when run from source. The installed app ignores them.
+const TEST_BUILD = !app.isPackaged || fs.existsSync(path.join(process.resourcesPath || '', 'orchard-test-build'));
+// Remote debugging or a Node inspector would let another program drive Orchard and its terminals:
+// the installed app refuses to start with them. (Electron's own switches for these are fused off too.)
+if (!TEST_BUILD && process.argv.some((a) => /^--(remote-debugging-(port|pipe|address)|inspect(-brk)?(-port)?|inspect-publish-uid)(=|$)/.test(a))) {
+  console.error('Orchard does not run with remote debugging or an inspector.');
+  app.exit(1);
+}
 // Test recordings: keep drawing while the window is behind other windows, so every frame is current.
-if (process.env.ORCHARD_TEST_RECORD) {
+if (TEST_BUILD && process.env.ORCHARD_TEST_RECORD) {
   app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
   app.commandLine.appendSwitch('disable-renderer-backgrounding');
 }
@@ -396,6 +406,28 @@ function applyLanSharing(restart) {
   }
 }
 
+/** Run folders of Orchards that are no longer running (it crashed or was force-quit): remove them. */
+function removeStaleRunFolders() {
+  const runDir = path.dirname(EVENTS_DIR);
+  let names = [];
+  try {
+    names = fs.readdirSync(runDir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+    let alive = false;
+    try {
+      process.kill(Number(name), 0);
+      alive = true;
+    } catch (e) {
+      alive = e.code === 'EPERM';
+    }
+    if (!alive) fs.rmSync(path.join(runDir, name), { recursive: true, force: true });
+  }
+}
+
 /** Where Copilot CLI is, looking in the usual places (apps opened from Finder get no PATH). */
 function findCopilot() {
   const home = os.homedir();
@@ -447,6 +479,7 @@ function lockDownContents() {
 
 /** Test hooks, active only when the test runner sets these variables. */
 function testHooks() {
+  if (!TEST_BUILD) return;
   const shot = process.env.ORCHARD_TEST_SCREENSHOT;
   const script = process.env.ORCHARD_TEST_SCRIPT;
   const netlog = process.env.ORCHARD_TEST_NETLOG;
@@ -510,6 +543,7 @@ app.whenReady().then(() => {
   netguard.install(session.defaultSession, (url) => blocked.push(url));
   lockDownContents();
   clip.cleanOldPastes();
+  removeStaleRunFolders();
   fs.mkdirSync(EVENTS_DIR, { recursive: true, mode: 0o700 });
   hooks = new copilot.HookWatcher(EVENTS_DIR);
   hooks.on('event', (e) => send('copilot:event', e));

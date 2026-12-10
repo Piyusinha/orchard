@@ -8,7 +8,7 @@ const { execFile } = require('child_process');
 let ptyLib = null;
 function loadPty() {
   if (ptyLib) return ptyLib;
-  if (process.env.ORCHARD_TEST_PTY === 'script') {
+  if (process.env.ORCHARD_TEST_PTY === 'script' && !process.versions.electron) { // unit tests in plain Node only
     ptyLib = require('./pty-script.js'); // test-only stand-in where node-pty is not built for Electron
   } else {
     ptyLib = require('node-pty');

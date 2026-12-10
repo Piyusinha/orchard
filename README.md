@@ -208,7 +208,8 @@ On Linux in a virtual display:
 
 On a Mac (macOS 27, Apple silicon) with a signed-in Copilot CLI 1.0.124 and the real Open Artifacts:
 
-- `test/e2e/live-mac.sh`: the built app, recorded to a video with a screenshot per step. Welcome screen, Settings,
+- `test/e2e/live-mac.sh`: a test build of the app (`ORCHARD_TEST_BUILD=1 node scripts/package.mjs`, in `out/test`; the
+  installed app has no test hooks), recorded to a video with a screenshot per step. Welcome screen, Settings,
   a command run in a new tab, real Copilot prompts, the tab's working and Copilot marks, Save to memory (from
   Copilot's last reply), the memory drawer, a second Copilot, Connect (handoff, stay connected, a reply forwarded,
   disconnect), an artifact Copilot makes opening beside it, the library, deleted and empty artifact states, ⌘K,

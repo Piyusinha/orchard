@@ -84,3 +84,19 @@ test('the hook watcher maps panes to sessions', async () => {
   w.forget('pA');
   assert.strictEqual(w.paneForSession('sid-9'), null);
 });
+
+test('the pane hook keeps only the session id, transcript path and folder: never the start-up prompt', () => {
+  const hook = path.join(__dirname, '..', 'src', 'hooks', 'orchard-hook.sh');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ev2-'));
+  const env = { PATH: process.env.PATH, ORCHARD_PANE_ID: 'p2', ORCHARD_EVENTS_DIR: dir };
+  const start = JSON.stringify({ timestamp: 1, cwd: '/w/app', source: 'new', initialPrompt: 'fix it, token ZEBRA-PRIVATE-7731', sessionId: 'sess-9' });
+  execFileSync('/bin/sh', [hook, 'sessionStart'], { input: start, env });
+  execFileSync('/bin/sh', [hook, 'agentStop'], { input: JSON.stringify({ sessionId: 'sess-9', transcriptPath: '/t/events.jsonl', cwd: '/w/app', stopReason: 'end_turn', note: 'ZEBRA-PRIVATE-7731' }), env });
+  execFileSync('/bin/sh', [hook, 'sessionStart'], { input: '{"sessionId":"bad id;rm -rf ~","cwd":"/x"}', env });
+  const text = fs.readFileSync(path.join(dir, 'p2.log'), 'utf8');
+  assert.doesNotMatch(text, /ZEBRA|initialPrompt|stopReason|rm -rf/);
+  const [a, b, c] = text.trim().split('\n').map((l) => C.parseHookLine(l).data);
+  assert.deepStrictEqual(a, { sessionId: 'sess-9', transcriptPath: '', cwd: '/w/app' });
+  assert.deepStrictEqual(b, { sessionId: 'sess-9', transcriptPath: '/t/events.jsonl', cwd: '/w/app' });
+  assert.strictEqual(c.sessionId, '');
+});

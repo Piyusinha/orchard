@@ -16,6 +16,11 @@ runs it reach this Mac only.
 
 No auto-updater, no crash reporter, no analytics.
 
+The installed app also shuts the doors another program could use to run code inside it: Electron's
+`ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` and `--inspect` are fused off (`scripts/package.mjs`, checked by `npm run
+scan`), it refuses to start with remote debugging, and Orchard's test hooks (`ORCHARD_TEST_*`) work only in a test
+build (`ORCHARD_TEST_BUILD=1`, made in `out/test`), never in the app `./install.sh` installs.
+
 Orchard's main process makes one network request of its own: to Open Artifacts on this Mac
 (`http://127.0.0.1:<port>/api/open-artifacts.desktop.settings`, with the daemon's token from
 `~/.agents/open-artifacts/daemon.json`), to read or change "Show pages Copilot opens in Orchard" in Settings. It
@@ -69,16 +74,18 @@ Clicking a link in a terminal opens it in your browser only when you hold ⌘ wh
 
 ## Copilot's data
 
-The pane hook (`src/hooks/orchard-hook.sh`, run by Copilot inside Orchard panes only) writes the session id,
-folder and transcript path at session start and stop to `~/.orchard/run/<pid>/`, which Orchard deletes when it
-quits. For a prompt it writes only the time, never the prompt. Connect reads Copilot's own transcript
-(`~/.copilot/session-state/<id>/events.jsonl`) on this Mac, only when you connect sessions.
+The pane hook (`src/hooks/orchard-hook.sh`, run by Copilot inside Orchard panes only) writes three things to
+`~/.orchard/run/<pid>/`: the session id, the transcript path and the folder. Copilot's hook input holds more (the
+prompt it was started with, for `copilot -p` or `-i`): that is never written. For a prompt it writes only the time.
+Orchard deletes its run folder when it quits, and at start removes run folders left by an Orchard that crashed.
+Copilot's own transcript (`~/.copilot/session-state/<id>/events.jsonl`) is read on this Mac at the end of a turn
+(tab status, Connect) and for Save to memory; it is never sent anywhere by Orchard.
 
 ## Files Orchard writes
 
 | Where | What |
 |---|---|
-| `~/Library/Application Support/Orchard/` | settings, window size, saved tabs (folders and artifact ids, never terminal text) |
+| `~/Library/Application Support/Orchard/` | settings, window size, saved tabs (folders and artifact ids, never terminal text), recent folders |
 | `~/Library/Caches/Orchard/pastes/` | pictures you paste (mode 600), removed after 7 days |
 | `~/.orchard/` | Open Artifacts, the launcher, the guard, the pane hook, blocked-connection log, run folder |
 | `~/.copilot/hooks/orchard.json`, `open-artifacts.json`, `skills/open-artifacts/`, the `open-artifacts` MCP entry | Copilot setup; `./install.sh --uninstall` removes it |
