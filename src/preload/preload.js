@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('orchard', {
   clipboard: {
     readForPaste: () => ipcRenderer.invoke('clip:read'),
     writeText: (t) => ipcRenderer.invoke('clip:writeText', t),
+    paste: () => ipcRenderer.invoke('edit:paste'),
   },
   files: {
     pathFor: (file) => {

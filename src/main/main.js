@@ -113,7 +113,10 @@ function buildMenu() {
       submenu: [
         { label: 'Copy', accelerator: 'CmdOrCtrl+C', click: cmd('copy') },
         { label: 'Copy Last Reply', accelerator: 'Shift+CmdOrCtrl+C', click: cmd('copyLastOutput') },
-        { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: cmd('paste') },
+        // The standard Paste command: macOS hands the clipboard to the window (a direct read is refused on
+        // newer macOS unless it comes from a real paste). The window turns files, pictures and text into what
+        // to type.
+        { label: 'Paste', accelerator: 'CmdOrCtrl+V', role: 'paste' },
         { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: cmd('selectAll') },
         { type: 'separator' },
         { label: 'Send Selection to…', accelerator: 'Alt+CmdOrCtrl+S', click: cmd('sendSelection') },
@@ -256,7 +259,7 @@ function contextMenu(spec) {
     const template = [
       item('Copy', { action: 'copy' }, { enabled: !!spec.hasSelection, accelerator: 'CmdOrCtrl+C' }),
       item('Copy Last Reply', { action: 'copyLastOutput' }, { accelerator: 'Shift+CmdOrCtrl+C' }),
-      item('Paste', { action: 'paste' }, { accelerator: 'CmdOrCtrl+V' }),
+      { label: 'Paste', role: 'paste', accelerator: 'CmdOrCtrl+V' },
       { type: 'separator' },
       {
         label: 'Send Selection to',
@@ -286,6 +289,7 @@ function registerIpc() {
   handle('pty:info', (id) => ptys.info(String(id)));
   handle('clip:read', () => clip.readForPaste(clipboard));
   handle('clip:writeText', (text) => clipboard.writeText(String(text ?? '')));
+  handle('edit:paste', () => win && !win.isDestroyed() && win.webContents.paste());
   handle('paste:saveImage', (bytes, ext) => {
     if (!(bytes instanceof Uint8Array) || bytes.length > 50 * 1024 * 1024) throw new Error('bad image');
     return clip.savePasteImage(Buffer.from(bytes), ext);

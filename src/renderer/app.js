@@ -127,6 +127,7 @@ function makePane(tab, { cwd = '', copilot = false, startCommand = '', kind = 't
   S.panes.set(id, p);
   el.addEventListener('mousedown', () => focusPaneId(id, false), true);
   el.addEventListener('contextmenu', (e) => { e.preventDefault(); contextMenu(p); });
+  host.addEventListener('paste', (e) => pasteEvent(S.panes.get(id), e), true);
   el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('drop'); });
   el.addEventListener('dragleave', () => el.classList.remove('drop'));
   el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('drop'); dropInto(p, e.dataTransfer); });
@@ -439,13 +440,55 @@ function copySelection(p = focusedPane()) {
   return true;
 }
 
+/** Paste from a command (palette): the standard Paste, into the focused terminal (see pasteEvent). */
 async function pasteInto(p = focusedPane()) {
   if (isPreview(p)) return api.artifacts.command(p.id, 'paste');
   if (!p || !p.term || !p.alive) return;
-  const r = await api.clipboard.readForPaste();
-  if (!r || !r.text) return;
-  p.term.paste(r.text);
-  if (r.kind === 'image') toast('Pasted a picture as a file', r.path, [], 'ok');
+  p.term.focus();
+  await api.clipboard.paste();
+}
+
+/** ⌘V and Paste in a terminal pane: macOS gives the window the clipboard with the paste. Files and folders
+ *  copied in Finder become their escaped paths, a picture is saved as a PNG and its path typed, text is text
+ *  (as Terminal does). xterm's own paste is stopped so nothing is typed twice. */
+function pasteEvent(p, e) {
+  const dt = e.clipboardData;
+  if (!p || !dt) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const files = [...(dt.files || [])];
+  const text = dt.getData('text/plain') || '';
+  pasteContent(p, files, text);
+}
+
+async function pasteContent(p, files, text) {
+  if (!p.term || !p.alive) return;
+  const paths = [];
+  const pictures = [];
+  for (const f of files) {
+    const fp = api.files.pathFor(f);
+    if (fp) paths.push(fp);
+    else if (/^image\//.test(f.type)) pictures.push(f);
+  }
+  const c = paste.classifyClipboard({ paths, text, hasImage: pictures.length > 0 });
+  if (c.kind === 'paths') p.term.paste(paste.pathsToPasteText(c.paths));
+  else if (c.kind === 'text') p.term.paste(c.text);
+  else if (c.kind === 'image') {
+    const f = pictures[0];
+    const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+    const saved = await api.files.saveImage(new Uint8Array(await f.arrayBuffer()), ext);
+    p.term.paste(paste.pathsToPasteText([saved]));
+    toast('Pasted a picture as a file', saved, [], 'ok');
+  } else {
+    // Nothing the window could see (an older macOS, an unusual format): ask the main process.
+    const r = await api.clipboard.readForPaste().catch(() => null);
+    if (r && r.text) {
+      p.term.paste(r.text);
+      if (r.kind === 'image') toast('Pasted a picture as a file', r.path, [], 'ok');
+    } else if (files.length || !text) {
+      toast('Nothing to paste from that', 'A folder copied in Finder cannot be pasted here (macOS hands over its files, not the folder): drag the folder onto the pane instead.', [], 'warn');
+    }
+  }
   p.term.focus();
 }
 
