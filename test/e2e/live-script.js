@@ -97,28 +97,29 @@
   });
 
   await step('connect', async () => {
-    await say('8. Connect: send the first Copilot’s work to the second, and stay connected');
+    // Before any connection, the end of a turn reads no transcript at all (no freezes).
+    res.transcriptReadsWhileNotConnected = S.replyReads || 0;
+    await say('8. Connect: each Copilot writes a summary of its session for the other');
     O.focusPaneId(p.id);
     await O.connectSession(p);
     await until(() => /Connect session/.test($('#modal-root').textContent), 5000);
-    const stay = $('#modal-root input[value="stay"]');
-    stay.checked = true; stay.dispatchEvent(new Event('change'));
+    res.connectDefaults = ['summary', 'stay'].every((v) => $(`#modal-root input[value="${v}"]`).checked);
     await shot('10-connect-sheet');
     [...document.querySelectorAll('#modal-root button')].find((b) => b.textContent === 'Connect').click();
-    res.handoffArrived = await until(() => /Handoff from/.test(text(p2)), 15000);
+    res.summaryAsked = await until(() => /Write a short summary of this session/.test(text(p)), 15000);
     res.linkPill = !!p.el.querySelector('.linkpill');
-    res.secondSessionMapped = await until(() => !!p2.sessionId, 60000);
-    res.secondReplied = await idleAfterWork(p2);
-    await wait(1500);
-    res.secondReply = (await replyOf(p2)).slice(0, 200);
-    await shot('11-connected');
-    await say('9. The next reply of the first Copilot goes across by itself');
-    O.sendToCopilot(p, 'Reply with exactly the word PING and nothing else.');
-    await idleAfterWork(p);
-    res.forwarded = await until(() => /Reply from/.test(text(p2)) && /PING/.test(text(p2)), 20000);
-    await idleAfterWork(p2);
-    res.linkCount = S.links[0] && S.links[0].count;
-    await shot('12-forwarded');
+    res.summaryReachedSecond = await until(() => /Its summary:/.test(text(p2)), 180000);
+    res.summaryCameBack = await until(() => /Its summary:/.test(text(p)), 180000);
+    await idleAfterWork(p, 120000);
+    await shot('11-summaries-exchanged');
+    await say('9. The second Copilot asks the first with @ask: Orchard carries the question and the answer');
+    O.sendToCopilot(p2, 'Use the @ask protocol now: ask the other session which single word it replied with first. Your whole reply must be just the @ask line.');
+    res.questionReachedFirst = await until(() => /\[Question from/.test(text(p)), 120000);
+    res.answerCameBack = await until(() => /\[Answer from/.test(text(p2)), 120000);
+    res.answerHasPong = /\[Answer from[\s\S]*PONG/.test(text(p2));
+    await idleAfterWork(p2, 120000);
+    res.messagesAcross = S.links[0] && S.links[0].count;
+    await shot('12-ask-and-answer');
     O.run('disconnect'); await wait(600);
     res.disconnected = S.links.length === 0;
   });

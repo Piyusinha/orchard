@@ -314,15 +314,25 @@ function registerIpc() {
     const f = String(p || '');
     if (f.startsWith(path.join(os.homedir(), 'Downloads') + path.sep) && fs.existsSync(f)) shell.showItemInFolder(f);
   });
-  handle('copilot:session', (paneId) => {
+  // The whole session, for the Connect sheet and Save to memory (on request only).
+  handle('copilot:session', async (paneId) => {
     const s = hooks.sessions.get(String(paneId));
     if (!s) return null;
     const file = copilot.transcriptPath(s.sessionId, s.transcriptPath);
-    const messages = file ? copilot.readTranscript(file) : [];
+    const messages = file ? await copilot.readTranscriptAsync(file) : [];
     const conversation = copilot.conversationText(messages);
     const reply = copilot.lastReply(messages);
     const lastRole = messages.length ? messages[messages.length - 1].role : '';
     return { sessionId: s.sessionId, cwd: s.cwd || '', hasTranscript: !!file, turns: messages.length, lastRole, reply, conversation, replyTokens: copilot.tokens(reply), conversationTokens: copilot.tokens(conversation) };
+  });
+  // A connected session's latest reply: read in the background, and only the reply comes back.
+  handle('copilot:reply', async (paneId) => {
+    const s = hooks.sessions.get(String(paneId));
+    if (!s) return null;
+    const file = copilot.transcriptPath(s.sessionId, s.transcriptPath);
+    if (!file) return { hasTranscript: false, turns: 0, lastRole: '', reply: '' };
+    const messages = await copilot.readTranscriptAsync(file);
+    return { hasTranscript: true, turns: messages.length, lastRole: messages.length ? messages[messages.length - 1].role : '', reply: copilot.lastReply(messages) };
   });
   handle('copilot:sessions', () => Object.fromEntries([...hooks.sessions].map(([pane, s]) => [pane, s.sessionId])));
   handle('copilot:forget', (paneId) => hooks.forget(String(paneId)));

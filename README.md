@@ -130,13 +130,18 @@ guard refuses every outside connection from Open Artifacts either way.
 ⌥⌘L, **Connect** in the toolbar, or right-click a Copilot pane. Pick another Copilot pane (or a new one beside it),
 then what it gets:
 
-- **A handoff:** its last reply, plus the project's memory only when the other session works in another folder
-  (otherwise Copilot already loads that memory, and sending it again would only cost tokens).
-- **The whole conversation:** read from Copilot's own transcript on this Mac, newest kept when very long.
+- **A summary, written by the session itself** (the default): it writes the goal, what is done, the state and open
+  questions in at most 12 lines, and the other session gets it. Both ways (on by default), a summary comes back too.
+- **Its last reply** (plus the project's memory when the other session works in another folder), or **the whole
+  conversation** (read from Copilot's own transcript on this Mac, newest kept when very long).
 
-Send it once, or **stay connected**: each time the session finishes a turn, its reply goes to the other one,
-optionally both ways, and it stops after 5 replies (Settings). The sheet shows the token cost before you send. A
-pill on each pane shows the link; ✕ ends it.
+**Stay connected** (the default): each session answers from what it knows and the summary it got. When one needs
+something it does not know, it writes a line `@ask <question>` in its reply: Orchard sends the question to the other
+session and brings the answer back by itself. "Also send every reply across" forwards every reply as well (more
+tokens). It stops after 5 messages (Settings); a pill on each pane shows the link, ✕ ends it.
+
+Orchard reads a transcript only for connected sessions, in the background, and only the reply comes back, so a long
+session never slows the terminals.
 
 ## Memory (ck)
 
@@ -158,7 +163,7 @@ connected session.
 - **Needs you.** When a program rings the bell or asks for a notification (OSC 9 / 777) in a pane you are not
   looking at, its tab gets an amber mark and the Mac shows a notification. ⇧⌘U takes you there.
 - **Comes back as you left it.** Tabs, splits and folders are restored when Orchard opens. Panes that were running
-  Copilot run `copilot --continue` (turn this off in Settings). Other programs are not restarted.
+  Copilot resume with your Copilot command and `--continue` (Settings › Copilot; turn resuming off in Settings). Other programs are not restarted.
 - **Finished programs** show their exit code; the tab gets a red mark when it was not 0. ⌘R starts a new shell.
 - **Dark and light** themes (View › Theme).
 

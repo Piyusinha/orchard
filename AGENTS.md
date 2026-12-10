@@ -118,6 +118,26 @@ When `./install.sh` prints `Installed ~/Applications/Orchard.app`, tell the pers
    checked by a person pressing ⌘V, so do not test paste by script.
 5. The first time Copilot runs `ck`, choose "Yes, and don't ask again".
 
+### 5. The person's own Copilot command (alias)
+
+Ask the person whether they start Copilot with their own alias or command (for example an alias in
+`~/.zshrc` that runs Copilot with a `--model` and with all tools allowed). If they do, ask for its
+name; do not guess it, and do not read or change their shell files. Then tell them to set it once in
+Orchard: Settings (⚙) › Copilot › "Command that starts Copilot", and type the alias name there.
+
+Orchard then uses it everywhere it starts Copilot:
+
+- ⇧⌘N (a Copilot pane beside the current one, same folder), the ✦ Copilot button, and Start
+  Copilot in a folder run `<alias>`.
+- Resuming: when Orchard opens, panes that ran Copilot resume with `<alias> --continue` (Settings ›
+  "Resume Copilot sessions"). To resume a conversation by hand in any pane, type
+  `<alias> --continue` too (or `<alias> --resume` to pick one), so the model and tool settings of the
+  alias apply to resumed conversations as well.
+- To have every new tab start Copilot, Settings › New tabs › "Run this command when a new tab opens":
+  the alias name.
+
+Aliases work because Orchard's panes run the person's login shell, which reads `~/.zshrc`.
+
 On a company laptop, also tell the person:
 
 - Sign in to Copilot with the company GitHub account (Copilot Business or Enterprise), not a
@@ -125,8 +145,9 @@ On a company laptop, also tell the person:
 - Orchard's defaults keep artifacts on this Mac: pages Copilot opens show in Orchard (Settings,
   on), and LAN sharing is off (Settings › "Allow sharing artifacts on my local network"). Leave
   LAN sharing off on company networks.
-- Do not pick "Allow all tools" in Settings › Copilot: Copilot would then run tools without
-  asking, and instructions hidden in a repository could make it send files out.
+- A command or alias that allows all tools makes Copilot run tools without asking; instructions
+  hidden in a repository could then make it send files out. That is the person's choice: say it
+  once, then use their alias as they ask.
 - ck sends conversation excerpts to Copilot to write notes, stored in `~/ai-memory`. If the
   company does not allow that: `~/.copilot/ck/bin/ck config extract_enabled false`.
 
@@ -136,6 +157,16 @@ On a company laptop, also tell the person:
   pane hook in `~/.orchard/bin`.
 - Remove: `./install.sh --uninstall` (add `--purge` to also delete settings). Remove ck with
   `~/.copilot/ck/bin/ck uninstall`; notes in the vault are kept.
+
+## Connected sessions (for agents running inside Orchard)
+
+When Orchard connects your session to another Copilot session, it tells you so in a message that
+starts with `[Orchard]`. Then:
+
+- Write the summary it asks for, starting with `SUMMARY:`, at most 12 lines.
+- When you need something from the other session that you do not know, put one line in your reply:
+  `@ask <your question>`. Orchard sends it there and brings the answer back as `[Answer from …]`.
+- A message `[Question from …]` is the other session asking you: answer briefly from what you know.
 
 ## Working on the code
 

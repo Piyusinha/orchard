@@ -7,6 +7,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import L from '../shared/layout.js';
 import paste from '../shared/paste.js';
+import K from '../shared/connect.js';
 
 const api = window.orchard;
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -192,7 +193,7 @@ async function spawn(p) {
   p.alive = true;
   if (p.resumeCopilot && S.settings.resumeCopilot) {
     p.resumeCopilot = false;
-    setTimeout(() => api.pty.write(p.id, 'copilot --continue\r'), 700);
+    setTimeout(() => api.pty.write(p.id, `${K.resumeCommand(copilotCommand())}\r`), 700);
   } else if (p.startCommand) {
     const c = p.startCommand;
     p.startCommand = '';
@@ -406,7 +407,7 @@ async function closeTab(tab = activeTab(), ask = true) {
   if (!tab) return;
   const running = L.panes(tab.tree || L.pane('x')).map((id) => S.panes.get(id)).filter((p) => p && !isPreview(p) && p.alive && p.proc && !SHELLS.has(p.proc));
   if (ask && running.length) {
-    const ok = await api.confirm({ message: `Close “${tabTitle(tab)}”?`, detail: `Still running: ${running.map(paneLabel).join(', ')}. Copilot sessions are saved; reopen them with copilot --continue.`, ok: 'Close Tab' });
+    const ok = await api.confirm({ message: `Close “${tabTitle(tab)}”?`, detail: `Still running: ${running.map(paneLabel).join(', ')}. Copilot sessions are saved; Orchard resumes them with your Copilot command and --continue.`, ok: 'Close Tab' });
     if (!ok) return;
   }
   if (tab.tree) L.panes(tab.tree).forEach((id) => S.panes.has(id) && disposePane(S.panes.get(id)));
@@ -826,7 +827,7 @@ function showSettings() {
       h('label', {}, 'Theme', theme), h('label', {}, 'Text size', size),
       h('h3', { text: 'Window' }),
       check('restoreTabs', 'Bring back my tabs and panes when Orchard opens'),
-      check('resumeCopilot', 'Resume Copilot sessions with copilot --continue'),
+      check('resumeCopilot', 'Resume Copilot sessions when Orchard opens (your Copilot command with --continue)'),
       check('dimInactivePanes', 'Dim panes that are not focused'),
       check('notifyWhenNeeded', 'Show a Mac notification when another tab needs me'),
       check('optionIsMeta', 'Use Option as Meta (for Emacs-style keys)'),
@@ -914,7 +915,7 @@ function restore(layout) {
   }
   if (!S.tabs.length) return false;
   selectTab(Math.max(0, Math.min(S.tabs.length - 1, layout.active | 0)));
-  toast(`Restored ${S.tabs.length} tab${S.tabs.length > 1 ? 's' : ''} and ${count} pane${count > 1 ? 's' : ''}`, S.settings.resumeCopilot ? 'Copilot sessions are resumed with copilot --continue. Other programs were not restarted.' : 'Programs were not restarted.');
+  toast(`Restored ${S.tabs.length} tab${S.tabs.length > 1 ? 's' : ''} and ${count} pane${count > 1 ? 's' : ''}`, S.settings.resumeCopilot ? `Copilot sessions are resumed with ${K.resumeCommand(copilotCommand())}. Other programs were not restarted.` : 'Programs were not restarted.');
   return true;
 }
 
@@ -1311,11 +1312,13 @@ api.copilot.onEvent(({ paneId, event, sessionId }) => {
     if (waiting) { S.waitingCopilot.delete(paneId); setTimeout(waiting, 1500); }
   } else if (event === 'userPromptSubmitted') {
     p.agent = 'working';
+    // Connected: note where the transcript ends now, so the reply to this prompt is told from older ones.
+    if (needsReply(p)) api.copilot.reply(p.id).then((i) => { if (i && i.hasTranscript) p.atPrompt = i.turns; }).catch(() => {});
   } else if (event === 'agentStop') {
     const looking = S.windowFocused && tab === activeTab() && tab.focus === p.id;
     p.agent = looking ? 'idle' : 'done';
     if (!looking && (!S.windowFocused || tab !== activeTab())) api.notify({ title: `Copilot finished in ${tabTitle(tab)}`, body: 'Its reply is ready.' });
-    turnReply(p).then((info) => linkTurnEnded(p, info));
+    onTurnEnded(p);
   }
   renderChrome();
 });
@@ -1362,22 +1365,31 @@ function linkLabel(p) {
   return t && t.customTitle ? `${paneLabel(p)} (“${t.customTitle}”)` : paneLabel(p);
 }
 
-function endLinksOf(paneId, why) {
-  const gone = S.links.filter((k) => k.a === paneId || k.b === paneId);
-  if (!gone.length) return;
-  S.links = S.links.filter((k) => !gone.includes(k));
-  for (const k of gone) {
-    const other = S.panes.get(k.a === paneId ? k.b : k.a);
-    drawLinkPill(other);
-    drawLinkPill(S.panes.get(paneId));
-    if (why !== 'closed' || other) toast('Sessions disconnected', why === 'limit' ? `Stopped after ${k.limit} replies, as set.` : why === 'you' ? 'Each session keeps its own conversation.' : 'One of the Copilot sessions ended.');
-  }
+/** End one connection. */
+function endLink(k, why) {
+  if (!S.links.includes(k)) return;
+  S.links = S.links.filter((x) => x !== k);
+  const a = S.panes.get(k.a);
+  const b = S.panes.get(k.b);
+  drawLinkPill(a);
+  drawLinkPill(b);
+  for (const q of [a, b]) if (q && q.awaiting && q.awaiting.link === k) q.awaiting = null;
+  if (why !== 'closed' || (a && b)) toast('Sessions disconnected', why === 'limit' ? `Stopped after ${k.limit} messages, as set.` : why === 'you' ? 'Each session keeps its own conversation.' : 'One of the Copilot sessions ended.');
   renderChrome();
 }
 
+function endLinksOf(paneId, why) {
+  for (const k of S.links.filter((x) => x.a === paneId || x.b === paneId)) endLink(k, why);
+}
+
+const linksOf = (p) => S.links.filter((k) => k.a === p.id || k.b === p.id);
+const otherOf = (k, p) => S.panes.get(k.a === p.id ? k.b : k.a);
+/** Whether Orchard needs this pane's replies: it is connected, or owes another session a summary or an answer. */
+const needsReply = (p) => !!p && (!!p.awaiting || linksOf(p).length > 0);
+
 function disconnectAll(p = focusedPane()) {
   if (!p) return;
-  if (!S.links.some((k) => k.a === p.id || k.b === p.id)) return toast('This pane is not connected', 'Connect it with ⌥⌘L.', [], 'warn');
+  if (!linksOf(p).length) return toast('This pane is not connected', 'Connect it with ⌥⌘L.', [], 'warn');
   endLinksOf(p.id, 'you');
 }
 
@@ -1387,51 +1399,96 @@ function drawLinkPill(p) {
   if (old) old.remove();
   const k = S.links.find((x) => x.a === p.id || x.b === p.id);
   if (!k) return;
-  const other = S.panes.get(k.a === p.id ? k.b : k.a);
+  const other = otherOf(k, p);
   const arrow = k.both ? '⇄' : k.a === p.id ? '→' : '←';
-  p.el.append(h('div', { class: 'linkpill', title: 'Connected session' },
+  p.el.append(h('div', { class: 'linkpill', title: 'Connected session: ask the other one with a line “@ask …” in a reply' },
     h('span', { text: `${arrow} ${other ? linkLabel(other) : 'session'} · ${k.count} of ${k.limit}` }),
     h('button', { 'aria-label': 'Disconnect', text: '✕', onclick: (e) => { e.stopPropagation(); endLinksOf(p.id, 'you'); } })));
 }
 
-/** The reply of the turn that just ended. Copilot runs its stop hook a moment before the reply
- *  reaches its transcript, so wait until a new message from Copilot is there (up to a few seconds). */
-async function turnReply(p, ms = 8000) {
-  const before = p.turnsSeen || 0;
-  const t0 = Date.now();
-  let info = null;
-  while (Date.now() - t0 < ms) {
-    info = await api.copilot.session(p.id).catch(() => null);
-    if (!info || !info.hasTranscript) break;
-    if (info.turns > before && info.lastRole === 'assistant') break;
-    await new Promise((r) => setTimeout(r, 300));
+/**
+ * Send text to a Copilot pane now, or when its turn ends if it is working. `awaiting` says what its
+ * reply to this message is for (a summary or an answer that goes to another session); it is set only
+ * when the message is actually sent, so a reply to something else is never taken for it.
+ */
+function sendOrQueue(to, text, awaiting = null) {
+  if (!to || !to.alive) return false;
+  if (to.agent === 'working') {
+    to.inbox.push({ text, awaiting });
+    return true;
   }
-  if (info) p.turnsSeen = info.turns;
-  return info;
-}
-
-async function linkTurnEnded(p, fresh = null) {
-  for (const k of S.links.slice()) {
-    const outgoing = k.a === p.id || (k.both && k.b === p.id);
-    if (!outgoing) continue;
-    const to = S.panes.get(k.a === p.id ? k.b : k.a);
-    if (!to) { endLinksOf(p.id, 'ended'); continue; }
-    const info = fresh || (await api.copilot.session(p.id));
-    const reply = (info && info.reply) || lastReply(p);
-    if (!reply) continue;
-    k.count++;
-    const msg = `[Reply from ${linkLabel(p)}]\n\n${reply}`;
-    if (to.agent === 'working') to.inbox.push(msg);
-    else sendToCopilot(to, msg);
-    if (k.count >= k.limit) endLinksOf(p.id, 'limit');
-    else { drawLinkPill(p); drawLinkPill(to); }
-  }
-  flushInbox(p);
+  to.awaiting = awaiting;
+  return sendToCopilot(to, text);
 }
 function flushInbox(p) {
   if (!p.inbox || !p.inbox.length) return false;
-  const msg = p.inbox.shift();
-  return sendToCopilot(p, msg);
+  const { text, awaiting } = p.inbox.shift();
+  p.awaiting = awaiting;
+  return sendToCopilot(p, text);
+}
+
+/** A message across a connection: counts toward its limit. Without a connection (send once) it just goes. */
+function deliver(k, to, text, awaiting = null) {
+  if (k && !S.links.includes(k)) return;
+  sendOrQueue(to, text, awaiting);
+  if (!k) return;
+  k.count++;
+  if (k.count >= k.limit) endLink(k, 'limit');
+  else { drawLinkPill(S.panes.get(k.a)); drawLinkPill(S.panes.get(k.b)); }
+}
+
+/**
+ * The reply of the turn that just ended, read in the background (only the reply comes back). Copilot
+ * runs its stop hook a moment before it writes the reply, so wait until the transcript holds a reply
+ * newer than the prompt, then once more briefly in case a last message is still being written.
+ */
+async function readReply(p, ms = 8000) {
+  const base = p.atPrompt ?? p.turnsSeen ?? 0;
+  const wait = (n) => new Promise((r) => setTimeout(r, n));
+  const t0 = Date.now();
+  let info = null;
+  let ready = false;
+  while (Date.now() - t0 < ms) {
+    S.replyReads = (S.replyReads || 0) + 1;
+    info = await api.copilot.reply(p.id).catch(() => null);
+    if (!info || !info.hasTranscript) break;
+    if (K.replyReady(info, base)) {
+      await wait(500);
+      S.replyReads++;
+      const again = await api.copilot.reply(p.id).catch(() => null);
+      if (again && K.replyReady(again, base)) info = again;
+      ready = true;
+      break;
+    }
+    await wait(400);
+  }
+  p.atPrompt = undefined;
+  if (info && info.hasTranscript) p.turnsSeen = info.turns;
+  return ready ? info.reply : '';
+}
+
+/** A Copilot finished a turn. Not connected and owing nothing: nothing is read. */
+async function onTurnEnded(p) {
+  if (!needsReply(p)) return flushInbox(p);
+  const reply = await readReply(p);
+  const aw = p.awaiting;
+  p.awaiting = null;
+  if (aw) {
+    const to = S.panes.get(aw.to);
+    if (to && reply) {
+      if (aw.kind === 'summary') deliver(aw.link, to, K.summaryMessage(linkLabel(p), K.summaryOf(reply), aw.askBack, !!aw.link), aw.askBack ? { kind: 'summary', to: p.id, askBack: false, link: aw.link } : null);
+      else if (aw.kind === 'answer') deliver(aw.link, to, K.answerMessage(linkLabel(p), reply));
+    }
+  } else if (reply) {
+    const asks = K.asksIn(reply);
+    for (const k of linksOf(p)) {
+      const to = otherOf(k, p);
+      if (!to) { endLink(k, 'ended'); continue; }
+      if (asks.length) deliver(k, to, K.questionMessage(linkLabel(p), asks.join('\n')), { kind: 'answer', to: p.id, link: k });
+      else if (k.forward && (k.a === p.id || k.both)) deliver(k, to, K.replyMessage(linkLabel(p), reply));
+    }
+  }
+  flushInbox(p);
 }
 
 async function connectSession(from = focusedPane()) {
@@ -1442,20 +1499,22 @@ async function connectSession(from = focusedPane()) {
   }
   if (!from) {
     const here = focusedPane();
-    return toast('No Copilot is running yet', 'Connect sends one Copilot’s work to another. Start Copilot first.', [{ label: 'Start Copilot here', fn: () => (here ? newCopilotPane(here) : newTab({ copilot: true })) }], 'warn');
+    return toast('No Copilot is running yet', 'Connect lets two Copilot sessions share what they know. Start Copilot first.', [{ label: 'Start Copilot here', fn: () => (here ? newCopilotPane(here) : newTab({ copilot: true })) }], 'warn');
   }
   const info = await api.copilot.session(from.id);
   const targets = [...S.panes.values()].filter((q) => q.id !== from.id && !isPreview(q) && q.alive && isCopilot(q));
   const reply = (info && info.reply) || lastReply(from);
   sheet((panel) => {
-    const choice = { to: targets[0] ? targets[0].id : 'new', what: 'handoff', mode: 'once', both: false };
+    const choice = { to: targets[0] ? targets[0].id : 'new', what: 'summary', mode: 'stay', both: true, forward: false };
     const tokensEl = h('span', { class: 'tok' });
     const sameFolder = () => { const t = S.panes.get(choice.to); return !t || t.cwd === from.cwd; };
-    const memoryNote = h('div', { class: 'sub' });
+    const note = h('div', { class: 'sub' });
     const update = () => {
-      const t = choice.what === 'conversation' ? info.conversationTokens : Math.ceil(reply.length / 4);
-      tokensEl.textContent = `about ${t.toLocaleString()} tokens`;
-      memoryNote.textContent = choice.what === 'handoff' ? (sameFolder() ? 'Memory is left out: Copilot already gets this project’s memory when it starts.' : 'This project’s memory is added, because the other session works in another folder.') : '';
+      const t = choice.what === 'conversation' ? info.conversationTokens : choice.what === 'handoff' ? Math.ceil(reply.length / 4) : 250;
+      tokensEl.textContent = choice.what === 'summary' ? `about ${t} tokens ${choice.both ? 'each way' : ''}` : `about ${t.toLocaleString()} tokens`;
+      note.textContent = choice.mode === 'stay'
+        ? `While connected, either session can ask the other: a line “@ask …” in its reply goes across, and the answer comes back by itself. Stops after ${S.settings.connectLimit} messages.`
+        : choice.what === 'handoff' ? (sameFolder() ? 'Memory is left out: Copilot already gets this project’s memory when it starts.' : 'This project’s memory is added, because the other session works in another folder.') : '';
     };
     const radio = (name, value, label, sub, disabled = false) => {
       const r = h('input', { type: 'radio', name, value, disabled });
@@ -1463,33 +1522,46 @@ async function connectSession(from = focusedPane()) {
       r.addEventListener('change', () => { choice[name] = value; update(); });
       return h('label', { class: `opt${disabled ? ' off' : ''}` }, r, h('span', {}, h('b', { text: label }), sub ? h('small', { text: sub }) : null));
     };
+    const toggle = (key, label) => {
+      const box = h('input', { type: 'checkbox' });
+      box.checked = !!choice[key];
+      box.addEventListener('change', () => { choice[key] = box.checked; update(); });
+      return h('label', { class: 'row' }, box, label);
+    };
     const toSel = h('select', { 'aria-label': 'Connect to' }, targets.map((t) => h('option', { value: t.id, text: linkLabel(t) })), h('option', { value: 'new', text: 'A new Copilot pane, beside this one' }));
     toSel.value = choice.to;
     toSel.addEventListener('change', () => { choice.to = toSel.value; update(); });
-    const both = h('input', { type: 'checkbox' });
-    both.addEventListener('change', () => (choice.both = both.checked));
     const go = async () => {
       closeSheet();
       let to = choice.to === 'new' ? null : S.panes.get(choice.to);
-      const memory = choice.what === 'handoff' && (!to || to.cwd !== from.cwd) && choice.to !== 'new' ? await api.memory.context(from.cwd) : null;
-      const text = choice.what === 'conversation'
-        ? `[From ${linkLabel(from)}: our whole conversation so far. Read it and carry on from there.]\n\n${info.conversation}`
-        : [`[Handoff from ${linkLabel(from)}. Carry on from here.]`, memory && memory.ok && memory.text ? `What memory knows about that project:\n${memory.text}` : '', reply ? `Its last reply:\n${reply}` : ''].filter(Boolean).join('\n\n');
-      const begin = (target) => {
-        if (choice.mode === 'stay') {
-          S.links = S.links.filter((k) => !((k.a === from.id && k.b === target.id) || (k.a === target.id && k.b === from.id)));
-          S.links.push({ a: from.id, b: target.id, both: choice.both, limit: S.settings.connectLimit, count: 0 });
+      const stay = choice.mode === 'stay';
+      const begin = async (target) => {
+        let k = null;
+        if (stay) {
+          for (const x of S.links.filter((x) => (x.a === from.id && x.b === target.id) || (x.a === target.id && x.b === from.id))) endLink(x, 'replaced');
+          k = { a: from.id, b: target.id, both: choice.both, forward: choice.forward, limit: S.settings.connectLimit, count: 0 };
+          S.links.push(k);
+          for (const q of [from, target]) api.copilot.reply(q.id).then((i) => { if (i && i.hasTranscript) q.turnsSeen = i.turns; }).catch(() => {});
           drawLinkPill(from);
           drawLinkPill(target);
         }
-        sendToCopilot(target, text);
+        if (choice.what === 'summary') {
+          // The session writes its own summary; when its turn ends, Orchard gives it to the other one.
+          sendOrQueue(from, K.summaryRequest(linkLabel(target), stay), { kind: 'summary', to: target.id, askBack: stay && choice.both, link: k });
+        } else {
+          const memory = choice.what === 'handoff' && !sameFolder() ? await api.memory.context(from.cwd) : null;
+          const text = choice.what === 'conversation'
+            ? `[From ${linkLabel(from)}: our whole conversation so far. Read it and carry on from there.]\n\n${info.conversation}`
+            : [`[Handoff from ${linkLabel(from)}. Carry on from here.]`, memory && memory.ok && memory.text ? `What memory knows about that project:\n${memory.text}` : '', reply ? `Its last reply:\n${reply}` : ''].filter(Boolean).join('\n\n');
+          deliver(k, target, stay ? `${text}\n\n${K.protocolNote(linkLabel(from))}` : text);
+        }
         renderChrome();
-        toast(choice.mode === 'stay' ? 'Sessions connected' : 'Handoff sent', choice.mode === 'stay' ? `Each reply goes across, up to ${S.settings.connectLimit}. ✕ on the pill disconnects.` : `Sent to ${linkLabel(target)}.`, [{ label: 'Go there', fn: () => focusPaneId(target.id) }], 'ok');
+        toast(stay ? 'Sessions connected' : 'Sent', stay ? (choice.what === 'summary' ? `${linkLabel(from)} writes a summary for ${linkLabel(target)}${choice.both ? ', and gets one back' : ''}. Then either can ask the other with @ask.` : 'Either can ask the other with @ask.') : `Going to ${linkLabel(target)}.`, [{ label: 'Go there', fn: () => focusPaneId(target.id) }], 'ok');
       };
       if (to) return begin(to);
       to = newCopilotPane(from);
       if (!to) return;
-      toast('Starting Copilot in a new pane…', 'The handoff is sent as soon as it is ready.');
+      toast('Starting Copilot in a new pane…', 'It is connected as soon as it is ready.');
       const timer = setTimeout(() => {
         if (!S.waitingCopilot.has(to.id)) return;
         S.waitingCopilot.delete(to.id);
@@ -1502,15 +1574,18 @@ async function connectSession(from = focusedPane()) {
       h('div', { class: 'sub', text: `From ${linkLabel(from)}${info ? '' : ' (started before Orchard’s hook was set up: only its screen can be read)'}` }),
       h('label', {}, 'To', toSel),
       h('div', { class: 'group' }, h('div', { class: 'gl', text: 'What it gets' }),
-        radio('what', 'handoff', 'A handoff', 'Its last reply, plus memory when the other session works in another folder.'),
+        radio('what', 'summary', 'A summary, written by the session itself', 'Short: the goal, what is done, the state and open questions. Uses one Copilot turn.', !(info && info.hasTranscript)),
+        radio('what', 'handoff', 'Its last reply', 'Plus memory when the other session works in another folder.'),
         radio('what', 'conversation', 'The whole conversation', info && info.hasTranscript ? `${info.turns} messages, newest kept if very long.` : 'Needs a session started in Orchard after install.', !(info && info.hasTranscript))),
       h('div', { class: 'group' }, h('div', { class: 'gl', text: 'How' }),
+        radio('mode', 'stay', 'Stay connected', 'Each can ask the other: “@ask …” in a reply goes across, the answer comes back.'),
         radio('mode', 'once', 'Send it once', ''),
-        radio('mode', 'stay', 'Stay connected', `Each time it finishes, its reply goes to the other session, up to ${S.settings.connectLimit} replies.`),
-        h('label', { class: 'row' }, both, 'Both ways (replies go back too)')),
-      memoryNote,
+        toggle('both', 'Both ways (a summary comes back too)'),
+        toggle('forward', 'Also send every reply across (uses more tokens)')),
+      note,
       h('div', { class: 'buttons' }, tokensEl, h('button', { text: 'Cancel', onclick: closeSheet }), h('button', { class: 'primary', text: 'Connect', onclick: go })),
     );
+    if (!(info && info.hasTranscript)) { choice.what = 'handoff'; panel.querySelector('input[value="handoff"]').checked = true; }
     update();
   });
 }

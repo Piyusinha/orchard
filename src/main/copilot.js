@@ -37,20 +37,8 @@ function transcriptPath(sessionId, hinted) {
   return fs.existsSync(p) ? p : null;
 }
 
-/** Messages of a transcript: [{ role: 'user'|'assistant', text }] (tool calls left out). */
-function readTranscript(file, maxBytes = 32 * 1024 * 1024) {
-  let text = '';
-  try {
-    const st = fs.statSync(file);
-    const fd = fs.openSync(file, 'r');
-    const len = Math.min(st.size, maxBytes);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, st.size - len);
-    fs.closeSync(fd);
-    text = buf.toString('utf8');
-  } catch {
-    return [];
-  }
+/** Messages of transcript text: [{ role: 'user'|'assistant', text }] (tool calls left out). */
+function parseTranscript(text) {
   const out = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -66,6 +54,40 @@ function readTranscript(file, maxBytes = 32 * 1024 * 1024) {
     else if (e.type === 'assistant.message') out.push({ role: 'assistant', text: content });
   }
   return out;
+}
+
+/** Messages of a transcript file (its last `maxBytes`). */
+function readTranscript(file, maxBytes = 32 * 1024 * 1024) {
+  let text = '';
+  try {
+    const st = fs.statSync(file);
+    const fd = fs.openSync(file, 'r');
+    const len = Math.min(st.size, maxBytes);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, st.size - len);
+    fs.closeSync(fd);
+    text = buf.toString('utf8');
+  } catch {
+    return [];
+  }
+  return parseTranscript(text);
+}
+
+/** The same, read in the background: Orchard's main process keeps passing terminal output meanwhile. */
+async function readTranscriptAsync(file, maxBytes = 32 * 1024 * 1024) {
+  let fh;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const st = await fh.stat();
+    const len = Math.min(st.size, maxBytes);
+    const buf = Buffer.alloc(len);
+    await fh.read(buf, 0, len, st.size - len);
+    return parseTranscript(buf.toString('utf8'));
+  } catch {
+    return [];
+  } finally {
+    if (fh) await fh.close().catch(() => {});
+  }
 }
 
 /** The last thing Copilot said in a transcript. */
@@ -163,4 +185,4 @@ class HookWatcher extends EventEmitter {
   }
 }
 
-module.exports = { parseHookLine, transcriptPath, readTranscript, lastReply, conversationText, composeHandoff, tokens, HookWatcher, copilotHome };
+module.exports = { parseHookLine, transcriptPath, readTranscript, readTranscriptAsync, parseTranscript, lastReply, conversationText, composeHandoff, tokens, HookWatcher, copilotHome };

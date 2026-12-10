@@ -61,6 +61,7 @@ contextBridge.exposeInMainWorld('orchard', {
   },
   copilot: {
     session: (paneId) => ipcRenderer.invoke('copilot:session', paneId),
+    reply: (paneId) => ipcRenderer.invoke('copilot:reply', paneId),
     sessions: () => ipcRenderer.invoke('copilot:sessions'),
     forget: (paneId) => ipcRenderer.invoke('copilot:forget', paneId),
     onEvent: listen('copilot:event'),
